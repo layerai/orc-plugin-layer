@@ -4,9 +4,13 @@ on:
   push:
     branches: [main]
 
-permissions:
-  contents: write
-  pull-requests: write
+# Merges that land back to back queue instead of racing to update the
+# release pull request.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions: {}
 
 jobs:
   # Keeps a release pull request open with the next version and changelog,
@@ -14,6 +18,9 @@ jobs:
   # Merging it tags the release and publishes it.
   release-please:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
     steps:
       - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         with:
