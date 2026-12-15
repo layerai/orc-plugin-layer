@@ -49,3 +49,13 @@ routes:
 
 Credentials come from the environment (`LAYER_API_KEY`) or a local credentials file, never from
 the project.
+
+## Contributing
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md). Every commit needs a DCO sign-off (`git commit -s`), and
+everyone follows the [Code of Conduct](CODE_OF_CONDUCT.md). Report security issues privately, as
+[SECURITY.md](SECURITY.md) describes.
+
+## License
+
+[Apache License 2.0](LICENSE). Copyright 2026 Layer AI, Inc.
