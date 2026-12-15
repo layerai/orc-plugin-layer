@@ -4,7 +4,7 @@ The [Layer](https://layer.ai) plugin for [ORC](https://github.com/layerai/orc), 
 for Creatives. It lets an ORC project use Layer for any of the work the engine hands to plugins,
 and claims the `layer://` URI scheme.
 
-> Status: early and private. This repository holds the design until the `orc` plugin protocol
+> Status: early. This repository holds the design until the `orc` plugin protocol
 > exists; there is no code to run yet.
 
 ## What it provides
