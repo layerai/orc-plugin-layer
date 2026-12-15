@@ -17,7 +17,7 @@ body:
     id: reproduce
     attributes:
       label: How to reproduce
-      description: The smallest project or command that shows the problem. Paste YAML and output as text, not screenshots.
+      description: The smallest project or command that shows the problem. Paste YAML and output as text.
       render: shell
     validations:
       required: true

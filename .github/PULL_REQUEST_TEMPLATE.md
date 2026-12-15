@@ -11,4 +11,4 @@
 - [ ] Every commit is signed off (`git commit -s`), per the [DCO](https://developercertificate.org/)
 - [ ] Tests cover the change, and the test suite passes
 - [ ] Docs and examples match the change
-- [ ] `CHANGELOG.md` has an entry under Unreleased, if users will notice the change
+- [ ] The title is a Conventional Commit (`feat:`, `fix:`, `docs:`); it becomes the changelog entry
