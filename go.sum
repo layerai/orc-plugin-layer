@@ -67,8 +67,8 @@ github.com/jackc/pgx/v5 v5.13.0/go.mod h1:u2Fi6no03HCSBYE+ZVdLxbwdu3xyi2vU+K/YNJ
 github.com/jackc/puddle/v2 v2.2.3 h1:f8HoREISb3l5eO9coPgK7U3hKLhWGokOFVcThl5jrao=
 github.com/jackc/puddle/v2 v2.2.3/go.mod h1:vriiEXHvEE654aYKXXjOvZM39qJ0q+azkZFrfEOc3H4=
 github.com/juju/gnuflag v0.0.0-20171113085948-2ce1bb71843d/go.mod h1:2PavIy+JPciBPrBUjwbNvtwB6RQlve+hkpll6QSNmOE=
-github.com/layerai/layer-go v0.4.0 h1:tCE/2nEZpkrbC+Xl5eWCQgidP5oD/Yyii+kQvY9OwQY=
-github.com/layerai/layer-go v0.4.0/go.mod h1:5nFMfZ4+QkLmXmVxqRGjDThhdXlJMrWCDB2oBE622g8=
+github.com/layerai/layer-go v0.4.1-0.20261216210433-c46e88a117ac h1:965xSxSEAOCuBMd1enX9ZOcC0SuOpMadrweo4OsHAUw=
+github.com/layerai/layer-go v0.4.1-0.20261216210433-c46e88a117ac/go.mod h1:5nFMfZ4+QkLmXmVxqRGjDThhdXlJMrWCDB2oBE622g8=
 github.com/layerai/orc v0.5.1-0.20261216163252-d634802bc3ef h1:SL0N7PUqFiTa6gdDr5MBGZ6p2jXgiyut7u4Bh07TMOg=
 github.com/layerai/orc v0.5.1-0.20261216163252-d634802bc3ef/go.mod h1:k5LqkMnBrzARHubU/saGMS45Q1EhpM903oPOpFBITgs=
 github.com/layerai/orc/sdk v0.5.1-0.20261216163252-d634802bc3ef h1:UTsEFNkfdoQ1Hn9giLCTY90PU3102mvHKdpqL/wQ91E=

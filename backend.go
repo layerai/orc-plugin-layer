@@ -6,7 +6,6 @@ import (
 	"context"
 
 	"github.com/google/uuid"
-	"github.com/oapi-codegen/nullable"
 
 	layer "github.com/layerai/layer-go"
 	"github.com/layerai/layer-go/api"
@@ -20,11 +19,9 @@ import (
 // uploaded with its SHA-256, which Layer checks. orc moves the bytes: uploads
 // go to Google Cloud Storage through an upload session the plugin opens,
 // downloads come from Layer's media host. PutURL returns the new file's ID,
-// which orc keeps in its state and passes back with every file.
-//
-// Layer's API cannot yet read a file by its ID, so Has and GetURL find the
-// file's size and URL by its hash for now. Once GET /files/{file_id} ships,
-// they read the file orc passed instead, and the hash lookup goes.
+// which orc keeps in its state and passes back with every file; Has and
+// GetURL read the files by those IDs. A file orc holds no ID for is one the
+// backend does not have, and orc uploads it.
 type backend struct{}
 
 // backendClient reads the config a backend needs, config.project included.
@@ -51,24 +48,24 @@ func (backend) Has(held []sdk.File) ([]sdk.File, error) {
 		return nil, err
 	}
 
-	refs := make([]string, 0, len(held))
+	wanted := storage.Wanted{}
 	for _, f := range held {
-		refs = append(refs, f.Ref)
-	}
-
-	batches, err := storage.Hashes(refs)
-	if err != nil {
-		return nil, sdk.Errorf(sdk.CodeInvalidInput, "%v", err)
+		if err := wanted.Add(f.Ref, f.ID); err != nil {
+			return nil, sdk.Errorf(sdk.CodeInvalidInput, "%v", err)
+		}
 	}
 
 	var files []sdk.File
-	for _, batch := range batches {
-		found, err := lookup(context.Background(), c, cfg.Workspace, &project, batch)
+	for _, batch := range wanted.Batches() {
+		found, err := readFiles(context.Background(), c, cfg.Workspace, batch)
 		if err != nil {
 			return nil, protocolError(err)
 		}
 		for _, f := range found {
-			files = append(files, sdk.File{Ref: storage.Ref(f.Sha256), Size: int64(f.SizeBytes), MediaType: f.ContentType, ID: f.FileId.String()})
+			ref, ok := wanted.Match(file(f), project)
+			if ok && storage.Stored(string(f.Status)) {
+				files = append(files, sdk.File{Ref: ref, Size: int64(f.SizeBytes), MediaType: f.ContentType, ID: f.FileId.String()})
+			}
 		}
 	}
 
@@ -96,39 +93,53 @@ func (backend) PutURL(f sdk.File) (*sdk.Transfer, error) {
 }
 
 func (backend) GetURL(f sdk.File) (*sdk.Transfer, error) {
-	ref := f.Ref
-
 	c, cfg, project, err := backendClient()
 	if err != nil {
 		return nil, err
 	}
 
-	sum, err := storage.Hash(ref)
-	if err != nil {
+	wanted := storage.Wanted{}
+	if err := wanted.Add(f.Ref, f.ID); err != nil {
 		return nil, sdk.Errorf(sdk.CodeInvalidInput, "%v", err)
 	}
+	batches := wanted.Batches()
+	if len(batches) == 0 {
+		return nil, sdk.Errorf(sdk.CodeNotFound, "orc holds no Layer file ID for %s", f.Ref)
+	}
 
-	found, err := lookup(context.Background(), c, cfg.Workspace, &project, []string{sum})
+	found, err := readFiles(context.Background(), c, cfg.Workspace, batches[0])
 	if err != nil {
 		return nil, protocolError(err)
 	}
-	if len(found) == 0 {
-		return nil, sdk.Errorf(sdk.CodeNotFound, "Layer project %s holds no file %s", project, ref)
+	for _, got := range found {
+		if _, ok := wanted.Match(file(got), project); !ok {
+			continue
+		}
+
+		switch got.Status {
+		case api.FileProcessingStatusReady:
+			// A public URL on Layer's media host: no credential.
+			return &sdk.Transfer{URL: got.Url, Method: "GET"}, nil
+		case api.FileProcessingStatusProcessing:
+			return nil, &sdk.Error{Code: sdk.CodeUnavailable, Message: "Layer is still processing file " + f.ID, Retryable: true}
+		}
 	}
 
-	// A public URL on Layer's media host: no credential.
-	return &sdk.Transfer{URL: found[0].Url, Method: "GET"}, nil
+	return nil, sdk.Errorf(sdk.CodeNotFound, "Layer project %s holds no file %s with %s", project, f.ID, f.Ref)
 }
 
-// lookup finds the files with these hashes in a project, or in the whole
-// workspace when project is nil.
-func lookup(ctx context.Context, c *layer.Client, workspace uuid.UUID, project *uuid.UUID, hashes []string) ([]api.FileByHashOutput, error) {
-	body := api.LookupFilesV2JSONRequestBody{Sha256: hashes}
-	if project != nil {
-		body.ProjectId = nullable.NewNullableWithValue(*project)
-	}
+// file is what storage checks of a Layer file.
+func file(f api.FileOutput) storage.File {
+	sum, _ := f.Sha256.Get()
+	project, _ := f.ProjectId.Get()
 
-	resp, err := c.API.LookupFilesV2WithResponse(ctx, workspace, &api.LookupFilesV2Params{}, body)
+	return storage.File{ID: f.FileId, SHA256: sum, Project: project}
+}
+
+// readFiles reads the files with these IDs that the caller can see. Layer
+// leaves out an ID that names no such file.
+func readFiles(ctx context.Context, c *layer.Client, workspace uuid.UUID, ids []uuid.UUID) ([]api.FileOutput, error) {
+	resp, err := c.API.BatchGetFilesV2WithResponse(ctx, workspace, &api.BatchGetFilesV2Params{}, api.BatchGetFilesV2JSONRequestBody{FileIds: ids})
 	if err != nil {
 		return nil, err
 	}

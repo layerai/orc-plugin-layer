@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 )
 
 func TestHash(t *testing.T) {
@@ -23,22 +25,63 @@ func TestHash(t *testing.T) {
 	}
 }
 
-func TestHashesBatchesLookups(t *testing.T) {
-	refs := make([]string, MaxLookup+1)
-	for i := range refs {
-		refs[i] = fmt.Sprintf("sha256:%064x", i)
+func TestWantedBatchesIDs(t *testing.T) {
+	var w Wanted
+	for i := range MaxBatch + 1 {
+		if err := w.Add(fmt.Sprintf("sha256:%064x", i), uuid.NewString()); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	batches, err := Hashes(refs)
-	if err != nil {
+	// No ID, or one that is not Layer's, is not read.
+	for _, id := range []string{"", "not-a-uuid"} {
+		if err := w.Add(fmt.Sprintf("sha256:%064x", 0), id); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	batches := w.Batches()
+	if len(batches) != 2 || len(batches[0]) != MaxBatch || len(batches[1]) != 1 {
+		t.Fatalf("batches of %d IDs: %d batches", MaxBatch+1, len(batches))
+	}
+
+	if err := w.Add("nope", uuid.NewString()); err == nil {
+		t.Error("a bad reference was accepted")
+	}
+}
+
+func TestMatchChecksContentAndProject(t *testing.T) {
+	sum := strings.Repeat("ab", 32)
+	id, project := uuid.New(), uuid.New()
+
+	var w Wanted
+	if err := w.Add(Ref(sum), id.String()); err != nil {
 		t.Fatal(err)
 	}
-	if len(batches) != 2 || len(batches[0]) != MaxLookup || len(batches[1]) != 1 {
-		t.Fatalf("batches of %d refs: %d batches", len(refs), len(batches))
-	}
 
-	if _, err := Hashes([]string{refs[0], "nope"}); err == nil {
-		t.Error("a bad reference was accepted")
+	for _, c := range []struct {
+		name string
+		file File
+		want bool
+	}{
+		{"the file", File{ID: id, SHA256: sum, Project: project}, true},
+		{"other content", File{ID: id, SHA256: strings.Repeat("cd", 32), Project: project}, false},
+		{"no hash", File{ID: id, Project: project}, false},
+		{"another project", File{ID: id, SHA256: sum, Project: uuid.New()}, false},
+		{"another file", File{ID: uuid.New(), SHA256: sum, Project: project}, false},
+	} {
+		ref, ok := w.Match(c.file, project)
+		if ok != c.want || (ok && ref != Ref(sum)) {
+			t.Errorf("%s: Match = %q, %v; want %v", c.name, ref, ok, c.want)
+		}
+	}
+}
+
+func TestStored(t *testing.T) {
+	for status, want := range map[string]bool{"ready": true, "processing": true, "uploading": false, "failed": false} {
+		if Stored(status) != want {
+			t.Errorf("Stored(%q) = %v", status, !want)
+		}
 	}
 }
 
