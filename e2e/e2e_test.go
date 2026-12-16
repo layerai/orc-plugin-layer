@@ -31,6 +31,7 @@ type fakeLayer struct {
 	api, storage *httptest.Server
 
 	inferences []map[string]any
+	estimates  int
 	apiAuth    []string
 	uploads    []upload
 	polls      map[string]int
@@ -89,6 +90,13 @@ func newFake(t *testing.T) *fakeLayer {
 			"file_id": file, "upload_url": f.storageURL() + "/upload/" + file, "content_type": req["content_type"],
 			"upload_headers": map[string]string{"x-goog-resumable": "start", "Content-Type": fmt.Sprint(req["content_type"])},
 		})
+	})
+	api.HandleFunc("POST /v2/workspaces/{ws}/inferences/estimate", func(w http.ResponseWriter, r *http.Request) {
+		f.recordAuth(r)
+		f.mu.Lock()
+		f.estimates++
+		f.mu.Unlock()
+		writeJSON(w, 200, map[string]any{"estimated_price_creative_units": 1.5, "has_sufficient_creative_units": true})
 	})
 	api.HandleFunc("POST /v2/workspaces/{ws}/inferences", func(w http.ResponseWriter, r *http.Request) {
 		f.recordAuth(r)
@@ -191,8 +199,10 @@ func orc(t *testing.T, args ...string) string {
 	return out.String()
 }
 
-func TestBuildWithLayer(t *testing.T) {
-	f := newFake(t)
+// project writes the test project, with extra plugin config such as a
+// spending limit, and returns its root.
+func project(t *testing.T, f *fakeLayer, extraConfig string) string {
+	t.Helper()
 
 	t.Setenv("ORC_CACHE_DIR", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -205,12 +215,12 @@ func TestBuildWithLayer(t *testing.T) {
 kind: Project
 name: layer-e2e
 plugins:
-  layer: { path: layer.wasm, config: { workspace: %q, base_url: %q } }
+  layer: { path: layer.wasm, config: { workspace: %q, base_url: %q%s } }
 routes:
   build:
     "image.*": layer
 locales: [en]
-`, workspace, f.api.URL))
+`, workspace, f.api.URL, extraConfig))
 	write(t, root, "refs/yeti_front.png", "front view of the yeti")
 	write(t, root, "entities.yaml", `version: orc/v1
 kind: Entity
@@ -233,6 +243,13 @@ recipe: image.variation
 prompt: the same scene at dawn
 from: asset.key_art
 `)
+
+	return root
+}
+
+func TestBuildWithLayer(t *testing.T) {
+	f := newFake(t)
+	root := project(t, f, "")
 
 	orc(t, "init", "--yes", root)
 	out := orc(t, "build", "--yes", root)
@@ -277,8 +294,34 @@ from: asset.key_art
 	if key, _ := keyArt["idempotency_key"].(string); !strings.HasPrefix(key, "orc-") {
 		t.Errorf("idempotency key = %q", key)
 	}
+	if f.estimates != 2 {
+		t.Errorf("estimates = %d, want one before each run", f.estimates)
+	}
 
 	if out := orc(t, "plan", root); !strings.Contains(out, "No changes. 2 outputs up to date.") {
 		t.Errorf("plan after build:\n%s", out)
+	}
+}
+
+func TestRunAboveTheSpendingLimitIsRefused(t *testing.T) {
+	f := newFake(t)
+	root := project(t, f, ", max_creative_units: 1")
+
+	orc(t, "init", "--yes", root)
+
+	cmd := exec.Command("go", "tool", "orc", "build", "--yes", root)
+	cmd.Dir = repoRoot()
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("the build succeeded above the limit:\n%s", out)
+	}
+	if !strings.Contains(string(out), "flux-dev is estimated at 1.50 CU for this run, above config.max_creative_units (1)") {
+		t.Errorf("build output:\n%s", out)
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.inferences) != 0 {
+		t.Errorf("%d runs were submitted above the limit", len(f.inferences))
 	}
 }
