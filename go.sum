@@ -23,10 +23,10 @@ github.com/inconshreveable/mousetrap v1.1.0/go.mod h1:vpF70FUmC8bwa3OWnCshd2FqLf
 github.com/juju/gnuflag v0.0.0-20171113085948-2ce1bb71843d/go.mod h1:2PavIy+JPciBPrBUjwbNvtwB6RQlve+hkpll6QSNmOE=
 github.com/layerai/layer-go v0.3.0 h1:yrEaQje2WpTlUa+wT+jtMBLeC4iJpAPyTPvNILjGBJg=
 github.com/layerai/layer-go v0.3.0/go.mod h1:5nFMfZ4+QkLmXmVxqRGjDThhdXlJMrWCDB2oBE622g8=
-github.com/layerai/orc v0.4.0 h1:zHuIfpEhdZm8YMEjjUhWw58kPtVXSv2PWiDA3s6GmP8=
-github.com/layerai/orc v0.4.0/go.mod h1:X+T6WEEBVtuw5r096nuCILzie9F0L05KfgLHk9NTZI8=
-github.com/layerai/orc/sdk v0.3.0 h1:Eb98SuMRGD8ne4u+dTjTaFTp5W2BoMv/J4miIYMeOzk=
-github.com/layerai/orc/sdk v0.3.0/go.mod h1:W5JZiZZ6unZ75c17kVQpWYFrD2oJuEB3/lEQLZ3Xg1s=
+github.com/layerai/orc v0.5.0 h1:ZuN6ljKFGC0F/XmUh3Gl7q7v5h1XISzwXqlx7HPD7mI=
+github.com/layerai/orc v0.5.0/go.mod h1:X+T6WEEBVtuw5r096nuCILzie9F0L05KfgLHk9NTZI8=
+github.com/layerai/orc/sdk v0.4.0 h1:IImxPhHR+XbLfX6Ntg9hC6PuScQAeoJh0YiyPgdwRR0=
+github.com/layerai/orc/sdk v0.4.0/go.mod h1:W5JZiZZ6unZ75c17kVQpWYFrD2oJuEB3/lEQLZ3Xg1s=
 github.com/oapi-codegen/nullable v1.2.0 h1:VflFkDW980KhBPiFF7nWSyjg+r4Obqj8lXipV0UkP5w=
 github.com/oapi-codegen/nullable v1.2.0/go.mod h1:KUZ3vUzkmEKY90ksAmit2+5juDIhIZhfDl+0PwOQlFY=
 github.com/oapi-codegen/runtime v1.10.0 h1:eEnOPCx217y3h1iTOvjHrTuDASQ3pf3yI7JsExO1fug=

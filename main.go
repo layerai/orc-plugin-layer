@@ -39,7 +39,7 @@ func init() {
 		Description: sdk.Description{
 			Name:     "layer",
 			Version:  Version,
-			Types:    []string{"provider"},
+			Types:    []string{"provider", "judge"},
 			Provider: &sdk.ProviderInfo{Recipes: []string{"image.*", "video.*", "audio.*", "3d.*"}},
 			Permissions: sdk.Permissions{
 				Hosts: hosts,
@@ -51,6 +51,7 @@ func init() {
 			Config: configSchema,
 		},
 		Provider: provider{},
+		Judge:    judge{},
 	})
 }
 
@@ -65,6 +66,9 @@ var configSchema = map[string]any{
 		"models":     map[string]any{"type": "object", "description": "Base model per modality (image, video, audio, three_d), when an asset does not set params.model"},
 		"batch_size": map[string]any{"type": "integer", "description": "Outputs per asset, 1 by default"},
 		"session":    map[string]any{"type": "string", "description": "Session the runs appear under in the Layer app, orc by default"},
+		"rules":      map[string]any{"type": "object", "description": "Scoring rule ID or name per test (test.brand), for tests whose rule is not named like the test"},
+		"project":    map[string]any{"type": "string", "description": "A Layer project ID: judge with its scoring rules as well as the workspace's"},
+		"min_score":  map[string]any{"type": "integer", "description": "The score from 0 to 100 a case must reach when its rule sets no threshold"},
 		"max_creative_units": map[string]any{
 			"type":        "number",
 			"description": fmt.Sprintf("The most one run may cost in Creative Units, by Layer's estimate; %g by default", inference.DefaultMaxCreativeUnits),

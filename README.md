@@ -4,7 +4,8 @@ The [Layer](https://layer.ai) plugin for [ORC](https://github.com/layerai/orc), 
 for Creatives. It builds a project's assets with Layer: images, video, audio and 3D, on any model
 Layer offers, paid in Creative Units from your workspace.
 
-> Status: early. The plugin is a provider; the storage backend and the other plugin types follow.
+> Status: early. The plugin is a provider and a judge; the storage backend and the other plugin
+> types follow.
 
 ## Use it
 
@@ -63,6 +64,25 @@ build until it is restored or the entity changes.
 Input files are uploaded to Layer through orc, straight from its store; the plugin never reads
 them.
 
+## What it does with a test
+
+With `routes.judge: layer`, `orc test` judges each case with one of your workspace's **output
+scoring rules**: a standard you write in the Layer app, judged by a vision model against the
+rule's prompt and reference images, scoring each file from 0 to 100.
+
+| ORC | Layer |
+| --- | --- |
+| A test, such as `test.brand` | The rule `config.rules` maps it to, by ID or name; else the rule named `brand` or `test.brand` |
+| The deliverable's built files | Uploaded through orc and scored against that rule, in one scoring run per case |
+| Pass | Every file scores at least the rule's threshold, or `config.min_score` when the rule has none |
+| Score and reasons | The lowest file's score, and the judge's rationale for each file |
+
+The rule decides what is judged, so write it to mean what the test says: the test's type,
+assertion and entity are not sent to Layer yet. Layer scores images, video and 3D; a case with
+none of those is refused. Scoring spends Creative Units; `orc test` says how many cases it will
+send and asks first. orc keeps each verdict and judges a case again only when the test, the
+output or the judge changes.
+
 ## Config
 
 | Key | Meaning |
@@ -72,6 +92,9 @@ them.
 | `batch_size` | Outputs per asset, 1 by default |
 | `session` | Session name in the Layer app, `orc` by default |
 | `max_creative_units` | The most one run may cost, by Layer's estimate; 25 by default |
+| `rules` | Scoring rule per test, `{ test.brand: <rule ID or name> }`, for tests whose rule is not named like the test |
+| `project` | A Layer project ID: judge with its scoring rules as well as the workspace's |
+| `min_score` | The score from 0 to 100 a case must reach when its rule sets no threshold |
 | `base_url` | Another Layer stack's API |
 
 ## How it is built
