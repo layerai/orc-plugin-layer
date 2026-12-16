@@ -113,9 +113,9 @@ export ORC_STATE_HTTP_TOKEN=pat_...    # for orc's http state store, the same to
 
 | ORC | Layer |
 | --- | --- |
-| An output, `sha256:<hex>` | A file in `config.project`, uploaded with that SHA-256. Layer checks the bytes and finds the file by its hash |
+| An output, `sha256:<hex>` | A file in `config.project`, uploaded with that SHA-256. Layer checks the bytes |
 | An output's Layer file | Its ID, which orc keeps in its state and passes back with the output |
-| Whether the backend holds an output | `POST /v2/workspaces/{workspace}/files/lookup`, by hash, in the project, until Layer can read a file by its ID |
+| Whether the backend holds an output | `POST /v2/workspaces/{workspace}/files/batch-get` with the IDs orc kept. A file counts when it has the output's hash, is in the project, and its upload finished |
 | Uploading an output | An upload session the plugin opens; orc sends the bytes to Google Cloud Storage |
 | Downloading an output | The file's URL on Layer's media host, which orc fetches and checks against the hash |
 | The state | `GET` and `PUT` on `/projects/{project}/orc-states/{key}`, with `If-Match`, so builders never lose each other's records |
@@ -125,7 +125,7 @@ to build it apart. Layer processes the media types it knows (images, video, audi
 any other file, such as a placeholder's JSON or a PDF, as uploaded, up to 100 MB.
 
 Files on Layer's media host are reachable by anyone who has their URL, whether or not the project
-is members-only. Only project members can look a file up by its hash or read the state.
+is members-only. Only project members can read a file's details by its ID or read the state.
 
 ## Config
 

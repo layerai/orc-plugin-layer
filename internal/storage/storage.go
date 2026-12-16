@@ -1,16 +1,19 @@
 // Package storage maps orc's content-addressed store onto Layer files: an
 // orc reference, sha256:<hex>, is a Layer file uploaded with that SHA-256,
-// which Layer verifies and then finds by lookup.
+// which Layer verifies. orc keeps the file's ID and passes it back; a file
+// counts only when Layer reports the hash and project orc expects.
 package storage
 
 import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/google/uuid"
 )
 
-// MaxLookup is the most hashes Layer looks up in one request.
-const MaxLookup = 1000
+// MaxBatch is the most files Layer reads by ID in one request.
+const MaxBatch = 1000
 
 // DefaultMediaType is what a file whose type orc did not name is uploaded as.
 // Layer stores a type it does not process as uploaded, when the upload names
@@ -34,29 +37,75 @@ func Ref(sum string) string {
 	return "sha256:" + sum
 }
 
-// Hashes returns the SHA-256 of every reference, in batches Layer looks up
-// in one request each.
-func Hashes(refs []string) ([][]string, error) {
-	var batches [][]string
-	var batch []string
+// File is what Layer reports of a file that a match depends on.
+type File struct {
+	ID      uuid.UUID
+	SHA256  string
+	Project uuid.UUID
+}
 
-	for _, ref := range refs {
-		sum, err := Hash(ref)
-		if err != nil {
-			return nil, err
-		}
+// Wanted is the files orc asked about, by the Layer file ID it holds for
+// each.
+type Wanted struct {
+	ids  []uuid.UUID
+	refs map[uuid.UUID]string
+}
 
-		batch = append(batch, sum)
-		if len(batch) == MaxLookup {
-			batches = append(batches, batch)
-			batch = nil
-		}
+// Add asks about the file with this reference. A file with no Layer ID, or
+// one that is not a UUID, is left out: orc has not stored it in Layer.
+func (w *Wanted) Add(ref, id string) error {
+	if _, err := Hash(ref); err != nil {
+		return err
 	}
-	if len(batch) > 0 {
-		batches = append(batches, batch)
+
+	u, err := uuid.Parse(id)
+	if err != nil {
+		return nil
+	}
+	if w.refs == nil {
+		w.refs = map[uuid.UUID]string{}
+	}
+	if _, ok := w.refs[u]; !ok {
+		w.ids = append(w.ids, u)
+		w.refs[u] = ref
 	}
 
-	return batches, nil
+	return nil
+}
+
+// Batches returns the IDs to read, in batches Layer reads in one request
+// each.
+func (w *Wanted) Batches() [][]uuid.UUID {
+	var batches [][]uuid.UUID
+	for ids := w.ids; len(ids) > 0; {
+		n := min(len(ids), MaxBatch)
+		batches = append(batches, ids[:n])
+		ids = ids[n:]
+	}
+
+	return batches
+}
+
+// Match returns the reference of a file Layer reported, when it is one orc
+// asked about, it holds the content that reference names, and it is filed
+// in project. An ID that now names other content, or a file moved out of the
+// project, does not count, and orc uploads the file again.
+func (w *Wanted) Match(f File, project uuid.UUID) (string, bool) {
+	ref, ok := w.refs[f.ID]
+	if !ok || f.Project != project {
+		return "", false
+	}
+
+	sum, _ := Hash(ref)
+
+	return ref, f.SHA256 == sum
+}
+
+// Stored reports whether a file in this processing status holds its bytes:
+// processing or ready. An upload that never finished, or failed Layer's hash
+// check, holds none.
+func Stored(status string) bool {
+	return status == "processing" || status == "ready"
 }
 
 // MediaType returns what to upload a file as.

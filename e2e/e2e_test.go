@@ -96,7 +96,7 @@ func newFake(t *testing.T) *fakeLayer {
 		f.mu.Lock()
 		f.uploads = append(f.uploads, upload{body: string(body), contentLength: r.ContentLength, auth: r.Header.Get("Authorization")})
 		// Layer hashes the bytes of an upload that named its sha256: a match
-		// makes the file findable, a mismatch fails it.
+		// makes the file ready, a mismatch fails it.
 		if file, ok := f.files[r.PathValue("file")]; ok {
 			sum := sha256.Sum256(body)
 			file.body, file.ready = body, hex.EncodeToString(sum[:]) == file.sha256
@@ -157,11 +157,10 @@ func newFake(t *testing.T) *fakeLayer {
 			"upload_headers": map[string]string{"x-goog-resumable": "start", "Content-Type": fmt.Sprint(req["content_type"])},
 		})
 	})
-	api.HandleFunc("POST /v2/workspaces/{ws}/files/lookup", func(w http.ResponseWriter, r *http.Request) {
+	api.HandleFunc("POST /v2/workspaces/{ws}/files/batch-get", func(w http.ResponseWriter, r *http.Request) {
 		f.recordAuth(r)
 		var req struct {
-			Sha256    []string `json:"sha256"`
-			ProjectID string   `json:"project_id"`
+			FileIDs []string `json:"file_ids"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 
@@ -169,16 +168,27 @@ func newFake(t *testing.T) *fakeLayer {
 		defer f.mu.Unlock()
 
 		found := []map[string]any{}
-		for _, sum := range req.Sha256 {
-			for id, file := range f.files {
-				if file.ready && file.sha256 == sum && (req.ProjectID == "" || req.ProjectID == file.project) {
-					found = append(found, map[string]any{
-						"sha256": sum, "file_id": id, "url": f.storageURL() + "/files/" + id,
-						"size_bytes": len(file.body), "content_type": file.contentType,
-					})
-					break
-				}
+		for _, id := range req.FileIDs {
+			file, ok := f.files[id]
+			if !ok {
+				continue
 			}
+			status := "ready"
+			switch {
+			case file.body == nil:
+				status = "uploading"
+			case !file.ready:
+				status = "failed"
+			}
+			var project any
+			if file.project != "" {
+				project = file.project
+			}
+			found = append(found, map[string]any{
+				"file_id": id, "sha256": file.sha256, "project_id": project, "status": status,
+				"url": f.storageURL() + "/files/" + id, "size_bytes": len(file.body), "content_type": file.contentType,
+				"created_at": "2026-12-16T00:00:00Z",
+			})
 		}
 		writeJSON(w, 200, map[string]any{"files": found})
 	})
