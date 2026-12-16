@@ -1,54 +1,86 @@
 # ORC plugin for Layer
 
 The [Layer](https://layer.ai) plugin for [ORC](https://github.com/layerai/orc), the Open Runtime
-for Creatives. It lets an ORC project use Layer for any of the work the engine hands to plugins,
-and claims the `layer://` URI scheme.
+for Creatives. It builds a project's assets with Layer: images, video, audio and 3D, on any model
+Layer offers, paid in Creative Units from your workspace.
 
-> Status: early. This repository holds the design until the `orc` plugin protocol
-> exists; there is no code to run yet.
+> Status: early. The plugin is a provider; the storage backend and the other plugin types follow.
 
-## What it provides
-
-Each plugin type is a thin client of Layer's public API. A project can route any subset of its
-work here and the rest elsewhere.
-
-| Plugin type | What Layer does | Layer API it calls |
-| --- | --- | --- |
-| Backend | Stores outputs in Layer storage, with history, provenance and shared build locks for teams | File upload and download |
-| Provider | Runs a recipe: model selection, reference sets applied to whichever model wins, trained styles, CU pricing | Model runs, price estimates, reference sets |
-| Judge | Scores outputs for model-judged tests: brand fidelity, character consistency, ad-policy risk | Output scoring rules |
-| Publisher | Ships deliverables to connected ad accounts, social pages, stores, Drive and Slack | Exports to channels, campaigns |
-| Feed | Resolves `layer://trends` and other Layer sources to pinned snapshots, and reports changes | Trends |
-| Results | Returns performance rows keyed by deliverable | Campaign results |
-| Targets | Supplies placement specs Layer keeps current | Channel placements |
-
-## Mapping ORC to Layer
-
-| ORC | Layer |
-| --- | --- |
-| Project | Project |
-| `Entity` | Reference set; `type` is its category, `refs` its input files, `prompt` its auto prompt text |
-| `Copy` | The project's copy field |
-| `Asset`, `Deliverable` | Project nodes, with the current file for each |
-| Deliverable shipped as an ad | Campaign creative and placement, then a publication |
-| `orc.lock` | Mirrored by the server-side lock; the repo's lock wins when a repo is connected |
-
-## Configuration
+## Use it
 
 ```yaml
 # project.yaml
 plugins:
-  layer: { source: layerai/orc-plugin-layer, version: "~> 0.1", config: { workspace: <workspace id> } }
-backend: layer
+  layer:
+    source: layerai/orc-plugin-layer
+    version: "~> 0.1"
+    config:
+      workspace: 7c1f...       # your Layer workspace ID
 routes:
-  build: { "*": layer }
-  judge: layer
-  publish: { "meta.*": layer, "tiktok.*": layer }
-  feeds: { "layer://": layer }
+  build:
+    "image.*": layer
+    "video.*": layer
 ```
 
-Credentials come from the environment (`LAYER_API_KEY`) or a local credentials file, never from
-the project.
+```sh
+export ORC_CREDENTIAL_LAYER=pat_...   # Settings, Personal Access Tokens in the Layer app
+orc init      # installs the plugin and shows what it asks for
+orc build
+```
+
+`orc init` asks you to approve what the plugin may do:
+- **Hosts:** `*.layer.ai` (the API and generated media) and `storage.googleapis.com` (uploads).
+- **Credential:** `layer`, your Personal Access Token.
+
+orc adds the token to the plugin's requests to Layer's API itself. The plugin never sees it, and
+it is never sent to storage.
+
+## What it does with an asset
+
+| ORC | Layer |
+| --- | --- |
+| `recipe: image.*`, `video.*`, `audio.*`, `3d.*` | An inference of that modality |
+| `params.model` | `base_model_id`; else `config.models.<modality>`; else Layer's recommended model for the modality |
+| `prompt`, plus the prompts of the entities it uses | The prompt. An asset with no prompt, such as text to speech, uses its copy |
+| An entity's reference images | Reference images |
+| An upstream asset's output | The starting point: `init_image`, `first_frame`, `init_video` or `init_audio`, by modality and media type |
+| `params.duration: 6s` | `duration_seconds` |
+| Any other `params` | Passed as Layer inference fields; an unknown field is an error that names it |
+
+Each asset asks for one output (`config.batch_size` changes that), and every run appears in the
+Layer app under the session `orc` (`config.session`). Submissions carry an idempotency key, so a
+retried submit returns the first run instead of paying for another. An interrupted `orc build`
+resumes the runs it started.
+
+Input files are uploaded to Layer through orc, straight from its store; the plugin never reads
+them.
+
+## Config
+
+| Key | Meaning |
+| --- | --- |
+| `workspace` | Required. The Layer workspace that runs and pays for generations |
+| `models` | Base model per modality, `{ image: flux-dev, video: ... }` |
+| `batch_size` | Outputs per asset, 1 by default |
+| `session` | Session name in the Layer app, `orc` by default |
+| `base_url` | Another Layer stack's API |
+
+## How it is built
+
+The plugin uses the [Layer Go SDK](https://github.com/layerai/layer-go), generated from Layer's
+OpenAPI schema, with an HTTP transport that sends every request through orc's `orc_http`, and
+the [ORC SDK](https://github.com/layerai/orc/tree/main/sdk). `internal/inference` maps ORC requests
+to Layer's and Layer's errors to the plugin protocol's; it builds and tests natively.
+
+```sh
+mise install
+go test ./...                    # unit tests, and the end-to-end test against a fake Layer
+GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -o plugin.wasm .
+```
+
+The end-to-end test builds the plugin with `-tags orctest`, which adds local hosts to its
+permissions, and runs it in `orc` (pinned in `go.mod` as a tool) against a fake of Layer's API and
+of storage. Releases attach `plugin.wasm` and `plugin.wasm.sha256`, which `orc init` downloads.
 
 ## Contributing
 

@@ -15,14 +15,44 @@ permissions: {}
 jobs:
   # Keeps a release pull request open with the next version and changelog,
   # built from the Conventional Commit titles merged since the last release.
-  # Merging it tags the release and publishes it.
+  # Merging it tags the release and creates the GitHub release.
   release-please:
     runs-on: ubuntu-latest
     permissions:
       contents: write
       pull-requests: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
     steps:
-      - uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
+      - id: release
+        uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
         with:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+
+  # Builds the plugin and attaches plugin.wasm and its checksum to the
+  # release: the assets orc init downloads.
+  plugin:
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release-please.outputs.tag_name }}
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+      - name: Build
+        env:
+          GOOS: wasip1
+          GOARCH: wasm
+        run: go build -trimpath -buildmode=c-shared -o plugin.wasm .
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: |
+          sha256sum plugin.wasm | cut -d' ' -f1 > plugin.wasm.sha256
+          gh release upload "$TAG" plugin.wasm plugin.wasm.sha256 --clobber

@@ -9,11 +9,38 @@ permissions:
   contents: read
 
 jobs:
-  # Build and test jobs arrive with the plugin's code.
+  # Unit tests, then the end-to-end test: the plugin built to WebAssembly and
+  # run by orc (pinned in go.mod as a tool) against a fake of Layer's API.
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+      - run: go vet ./...
+      - name: Vet the WebAssembly build
+        env:
+          GOOS: wasip1
+          GOARCH: wasm
+        run: go vet ./...
+      - run: go test ./...
+      - name: Release build
+        env:
+          GOOS: wasip1
+          GOARCH: wasm
+        run: |
+          go build -buildmode=c-shared -o plugin.wasm .
+          ls -l plugin.wasm
+
   lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+      - run: golangci-lint run ./...
+      - name: Lint the WebAssembly build
+        env:
+          GOOS: wasip1
+          GOARCH: wasm
+        run: golangci-lint run ./...
       - run: actionlint
       - run: uvx --from yamllint==1.38.0 yamllint --strict .

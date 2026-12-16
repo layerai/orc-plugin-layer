@@ -1,0 +1,294 @@
+//go:build wasip1
+
+// Command orc-plugin-layer is the ORC plugin for Layer. It builds assets with
+// Layer's REST API through the Layer Go SDK, sending every request through orc,
+// which enforces the hosts and adds the API key the user approved.
+//
+//	GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -o plugin.wasm .
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"strconv"
+
+	"github.com/google/uuid"
+
+	layer "github.com/layerai/layer-go"
+	"github.com/layerai/layer-go/api"
+	"github.com/layerai/orc/sdk"
+
+	"github.com/layerai/orc-plugin-layer/internal/inference"
+)
+
+// Version is this plugin's version.
+const Version = "0.1.0" // x-release-please-version
+
+// hosts are the hosts the plugin calls: Layer's API and media hosts, and
+// Google Cloud Storage for uploads. testHosts adds a local server for tests.
+var hosts = append([]string{"*.layer.ai", "storage.googleapis.com"}, testHosts...)
+
+func init() {
+	sdk.Register(sdk.Plugin{
+		Description: sdk.Description{
+			Name:     "layer",
+			Version:  Version,
+			Types:    []string{"provider"},
+			Provider: &sdk.ProviderInfo{Recipes: []string{"image.*", "video.*", "audio.*", "3d.*"}},
+			Permissions: sdk.Permissions{
+				Hosts: hosts,
+				Credentials: []sdk.Credential{{
+					Name:        "layer",
+					Description: "A Layer Personal Access Token (pat_...), from Settings, Personal Access Tokens in the Layer app",
+				}},
+			},
+			Config: configSchema,
+		},
+		Provider: provider{},
+	})
+}
+
+func main() {}
+
+var configSchema = map[string]any{
+	"type":     "object",
+	"required": []string{"workspace"},
+	"properties": map[string]any{
+		"workspace":  map[string]any{"type": "string", "description": "The Layer workspace ID that runs and pays for generations"},
+		"base_url":   map[string]any{"type": "string", "description": "Another Layer stack's API, instead of " + layer.DefaultBaseURL},
+		"models":     map[string]any{"type": "object", "description": "Base model per modality (image, video, audio, three_d), when an asset does not set params.model"},
+		"batch_size": map[string]any{"type": "integer", "description": "Outputs per asset, 1 by default"},
+		"session":    map[string]any{"type": "string", "description": "Session the runs appear under in the Layer app, orc by default"},
+	},
+}
+
+// ---- Config and client ----
+
+func config() (inference.Config, error) {
+	cfg := inference.Config{BaseURL: layer.DefaultBaseURL, BatchSize: 1, Session: "orc"}
+
+	raw, _ := sdk.Config("workspace")
+	workspace, err := uuid.Parse(raw)
+	if err != nil {
+		return cfg, sdk.Errorf(sdk.CodeInvalidInput, "config.workspace must be a Layer workspace ID, got %q", raw)
+	}
+	cfg.Workspace = workspace
+
+	if v, ok := sdk.Config("base_url"); ok && v != "" {
+		cfg.BaseURL = v
+	}
+	if v, ok := sdk.Config("models"); ok && v != "" {
+		if err := json.Unmarshal([]byte(v), &cfg.Models); err != nil {
+			return cfg, sdk.Errorf(sdk.CodeInvalidInput, "config.models must map modalities to model IDs: %v", err)
+		}
+	}
+	if v, ok := sdk.Config("batch_size"); ok && v != "" {
+		if cfg.BatchSize, err = strconv.Atoi(v); err != nil || cfg.BatchSize < 1 {
+			return cfg, sdk.Errorf(sdk.CodeInvalidInput, "config.batch_size must be a positive integer, got %q", v)
+		}
+	}
+	if v, ok := sdk.Config("session"); ok && v != "" {
+		cfg.Session = v
+	}
+
+	return cfg, nil
+}
+
+func client(cfg inference.Config) (*layer.Client, error) {
+	base, err := url.Parse(cfg.BaseURL)
+	if err != nil {
+		return nil, sdk.Errorf(sdk.CodeInvalidInput, "config.base_url: %v", err)
+	}
+
+	return layer.New(
+		layer.WithBaseURL(cfg.BaseURL),
+		layer.WithoutAPIKey(),
+		layer.WithHTTPClient(orcTransport{apiHost: base.Host}),
+		layer.WithUserAgent("orc-plugin-layer/"+Version),
+	)
+}
+
+// ---- Provider ----
+
+type provider struct{}
+
+func (provider) Submit(req sdk.Request) (*sdk.Submission, error) {
+	ctx := context.Background()
+
+	cfg, err := config()
+	if err != nil {
+		return nil, err
+	}
+	c, err := client(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	// The SDK's request and the plugin's are the same JSON.
+	var in inference.Request
+	if err := remarshal(req, &in); err != nil {
+		return nil, sdk.Errorf(sdk.CodeInternal, "reading the request: %v", err)
+	}
+
+	body, err := inference.Build(in, cfg, uploader(ctx, c, cfg), defaultModel(ctx, c, cfg))
+	if err != nil {
+		return nil, protocolError(err)
+	}
+
+	run, err := c.RunInference(ctx, cfg.Workspace, body, layer.WithIdempotencyKey(idempotencyKey(req.Node, body)))
+	if err != nil {
+		return nil, protocolError(err)
+	}
+
+	sdk.Log("info", fmt.Sprintf("%s: started inference %s on %s", req.Node, run.InferenceId, run.BaseModelId))
+
+	return &sdk.Submission{Job: run.InferenceId.String()}, nil
+}
+
+func (provider) Poll(job string) (*sdk.Status, error) {
+	ctx := context.Background()
+
+	cfg, err := config()
+	if err != nil {
+		return nil, err
+	}
+	c, err := client(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	id, err := uuid.Parse(job)
+	if err != nil {
+		return nil, sdk.Errorf(sdk.CodeNotFound, "job %q is not a Layer inference ID", job)
+	}
+
+	run, err := c.GetInference(ctx, cfg.Workspace, id)
+	if err != nil {
+		return nil, protocolError(err)
+	}
+
+	done, err := layer.Done(run)
+	if err != nil {
+		return nil, protocolError(err)
+	}
+	if !done {
+		pollAfter := 2000
+		if seconds, err := run.PollIntervalSeconds.Get(); err == nil && seconds > 0 {
+			pollAfter = seconds * 1000
+		}
+		return sdk.Running(0, pollAfter), nil
+	}
+
+	assets, _ := run.Outputs.Get()
+	outputs := make([]sdk.Output, 0, len(assets))
+	for _, a := range assets {
+		outputs = append(outputs, sdk.Output{URL: a.Url, MediaType: a.ContentType})
+	}
+
+	return sdk.Done(outputs...), nil
+}
+
+func (provider) Cancel(job string) error {
+	cfg, err := config()
+	if err != nil {
+		return err
+	}
+	c, err := client(cfg)
+	if err != nil {
+		return err
+	}
+
+	id, err := uuid.Parse(job)
+	if err != nil {
+		return nil
+	}
+
+	if err := c.CancelInference(context.Background(), cfg.Workspace, id); err != nil {
+		return protocolError(err)
+	}
+
+	return nil
+}
+
+// ---- Helpers ----
+
+// uploader uploads a stored file to Layer: the SDK starts the upload, and
+// orc streams the content from its store, so it never passes through the
+// plugin.
+func uploader(ctx context.Context, c *layer.Client, cfg inference.Config) inference.Uploader {
+	return func(f inference.File) (uuid.UUID, error) {
+		upload, err := c.StartUpload(ctx, cfg.Workspace, "", f.MediaType, f.Size)
+		if err != nil {
+			return uuid.Nil, err
+		}
+
+		resp, err := sdk.HTTP(sdk.HTTPRequest{
+			Method:  "PUT",
+			URL:     upload.SessionURL,
+			Headers: map[string]string{"Content-Type": f.MediaType},
+			BodyRef: f.Ref,
+		})
+		if err != nil {
+			return uuid.Nil, err
+		}
+		if resp.Status != 200 && resp.Status != 201 {
+			return uuid.Nil, fmt.Errorf("storage returned %d for the upload of %s", resp.Status, f.Ref)
+		}
+
+		return upload.FileID, nil
+	}
+}
+
+// defaultModel asks Layer for its recommended model for a modality.
+func defaultModel(ctx context.Context, c *layer.Client, cfg inference.Config) inference.DefaultModel {
+	return func(modality string) (string, error) {
+		resp, err := c.API.GetBaseModelDefaultsWithResponse(ctx, cfg.Workspace, &api.GetBaseModelDefaultsParams{})
+		if err != nil {
+			return "", err
+		}
+		if err := layer.CheckResponse(resp.HTTPResponse, resp.Body); err != nil {
+			return "", err
+		}
+
+		models := resp.JSON200.FeaturedByModality[modality]
+		if len(models) == 0 {
+			return "", &inference.InputError{Err: fmt.Errorf("no recommended %s model for this workspace: set params.model or config.models.%s", modality, modality)}
+		}
+
+		return models[0], nil
+	}
+}
+
+// idempotencyKey names one inference request, so a retried submit returns
+// the first run instead of paying for another.
+func idempotencyKey(node string, body api.ExecuteInferenceV2Request) string {
+	data, _ := json.Marshal(body)
+	sum := sha256.Sum256(append([]byte(node+"\n"), data...))
+
+	return "orc-" + hex.EncodeToString(sum[:16])
+}
+
+func protocolError(err error) error {
+	var sdkErr *sdk.Error
+	if errors.As(err, &sdkErr) {
+		return sdkErr
+	}
+
+	c := inference.Classify(err)
+
+	return &sdk.Error{Code: c.Code, Message: c.Message, Retryable: c.Retryable, RetryAfterMS: c.RetryAfterMS}
+}
+
+func remarshal(from, to any) error {
+	data, err := json.Marshal(from)
+	if err != nil {
+		return err
+	}
+
+	return json.Unmarshal(data, to)
+}
