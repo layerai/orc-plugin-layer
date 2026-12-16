@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -35,7 +37,20 @@ type fakeLayer struct {
 	apiAuth    []string
 	uploads    []upload
 	polls      map[string]int
+
+	scoreRequests []map[string]any
+	runFiles      map[string][]any
+	runRules      map[string][]any
 }
+
+// Scoring rules in force in the fake workspace, and what each scores every
+// file.
+const (
+	brandRule = "55555555-5555-5555-5555-000000000001"
+	hornsRule = "55555555-5555-5555-5555-000000000002"
+)
+
+var ruleScores = map[string]int{brandRule: 82, hornsRule: 57}
 
 type upload struct {
 	body          string
@@ -44,7 +59,7 @@ type upload struct {
 }
 
 func newFake(t *testing.T) *fakeLayer {
-	f := &fakeLayer{polls: map[string]int{}}
+	f := &fakeLayer{polls: map[string]int{}, runFiles: map[string][]any{}, runRules: map[string][]any{}}
 
 	storage := http.NewServeMux()
 	storage.HandleFunc("POST /upload/{file}", func(w http.ResponseWriter, r *http.Request) {
@@ -63,9 +78,12 @@ func newFake(t *testing.T) *fakeLayer {
 		w.WriteHeader(http.StatusOK)
 	})
 	storage.HandleFunc("GET /media/{id}", func(w http.ResponseWriter, r *http.Request) {
-		// A PNG signature, so orc reads the stored output as an image.
+		// A real PNG, so orc reads and conforms the stored output as an
+		// image, followed by a marker the tests look for. Decoders stop at the
+		// image's end and ignore it.
 		w.Header().Set("Content-Type", "image/png")
-		fmt.Fprintf(w, "\x89PNG\r\n\x1a\ngenerated %s", r.PathValue("id"))
+		_, _ = w.Write(pixelPNG)
+		fmt.Fprintf(w, "generated %s", r.PathValue("id"))
 	})
 
 	api := http.NewServeMux()
@@ -131,6 +149,51 @@ func newFake(t *testing.T) *fakeLayer {
 		writeJSON(w, 200, run)
 	})
 
+	api.HandleFunc("GET /v1/workspaces/{ws}/scoring-rules", func(w http.ResponseWriter, r *http.Request) {
+		f.recordAuth(r)
+		writeJSON(w, 200, map[string]any{"rules": []map[string]any{
+			{"rule_id": brandRule, "name": "brand", "prompt": "on brand", "threshold": 70, "is_nominated": true, "is_project_rule": false, "reference_image_count": 2, "run_mode": "on_demand"},
+			{"rule_id": hornsRule, "name": "Yeti has two horns", "prompt": "two horns", "threshold": nil, "is_nominated": false, "is_project_rule": false, "reference_image_count": 0, "run_mode": "on_demand"},
+		}})
+	})
+	api.HandleFunc("POST /v1/workspaces/{ws}/scores", func(w http.ResponseWriter, r *http.Request) {
+		f.recordAuth(r)
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		req["idempotency_key"] = r.Header.Get("Idempotency-Key")
+
+		f.mu.Lock()
+		f.scoreRequests = append(f.scoreRequests, req)
+		run := fmt.Sprintf("44444444-4444-4444-4444-%012d", len(f.scoreRequests))
+		f.runFiles[run], _ = req["file_ids"].([]any)
+		f.runRules[run], _ = req["rule_ids"].([]any)
+		f.mu.Unlock()
+
+		writeJSON(w, 202, map[string]any{"file_count": len(f.runFiles[run]), "requested_pair_count": len(f.runFiles[run]), "rule_ids": req["rule_ids"], "scoring_run_id": run})
+	})
+	api.HandleFunc("GET /v1/workspaces/{ws}/scoring-runs/{id}", func(w http.ResponseWriter, r *http.Request) {
+		f.recordAuth(r)
+		id := r.PathValue("id")
+
+		f.mu.Lock()
+		f.polls[id]++
+		polls := f.polls[id]
+		files, rules := f.runFiles[id], f.runRules[id]
+		f.mu.Unlock()
+
+		run := map[string]any{"scoring_run_id": id, "status": "pending", "poll_interval_seconds": 1, "requested_pair_count": len(files), "completed_pair_count": 0, "file_ids": files, "rule_ids": rules}
+		if polls >= 2 {
+			var scores []map[string]any
+			for _, file := range files {
+				for _, rule := range rules {
+					scores = append(scores, map[string]any{"file_id": file, "rule_id": rule, "rule_name": "rule", "score": ruleScores[rule.(string)], "rationale": "judged by the fake"})
+				}
+			}
+			run["status"], run["completed_pair_count"], run["scores"] = "complete", len(scores), scores
+		}
+		writeJSON(w, 200, run)
+	})
+
 	f.api = httptest.NewServer(api)
 	f.storage = httptest.NewServer(storage)
 	t.Cleanup(f.api.Close)
@@ -138,6 +201,13 @@ func newFake(t *testing.T) *fakeLayer {
 
 	return f
 }
+
+// pixelPNG is a one-pixel PNG.
+var pixelPNG = func() []byte {
+	var buf bytes.Buffer
+	_ = png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 1, 1)))
+	return buf.Bytes()
+}()
 
 func (f *fakeLayer) storageURL() string {
 	return strings.Replace(f.storage.URL, "127.0.0.1", "localhost", 1)
@@ -324,4 +394,95 @@ func TestRunAboveTheSpendingLimitIsRefused(t *testing.T) {
 	if len(f.inferences) != 0 {
 		t.Errorf("%d runs were submitted above the limit", len(f.inferences))
 	}
+}
+
+func TestJudgeWithScoringRules(t *testing.T) {
+	f := newFake(t)
+
+	// The brand test uses the rule named brand; yeti_horns is mapped to a
+	// rule with no threshold, so config.min_score decides it.
+	root := project(t, f, `, rules: { test.yeti_horns: "Yeti has two horns" }, min_score: 50`)
+	write(t, root, "project.yaml", strings.Replace(readFile(t, root, "project.yaml"), `    "image.*": layer
+`, `    "image.*": layer
+  judge: layer
+`, 1))
+	write(t, root, "studio.yaml", `version: orc/v1
+kind: Entity
+name: studio
+type: brand
+palette: ["#1B3A5C"]
+`)
+	write(t, root, "tile.yaml", `version: orc/v1
+kind: Deliverable
+name: tile
+from: asset.key_art
+target: store.tile
+---
+version: orc-targets/v1
+id: store.tile
+network: store
+placement: Tile
+media: [image]
+`)
+	write(t, root, "tests.yaml", `version: orc/v1
+kind: Test
+name: brand
+type: brand
+entity: entity.studio
+---
+version: orc/v1
+kind: Test
+name: yeti_horns
+assert: the yeti has exactly two horns
+`)
+
+	orc(t, "init", "--yes", root)
+	orc(t, "build", "--yes", root)
+
+	out := orc(t, "test", "--yes", root)
+	if !strings.Contains(out, "Tests: 2 passed, 0 failed, 0 not built. Judged 2, reused 0") {
+		t.Fatalf("test output:\n%s", out)
+	}
+
+	f.mu.Lock()
+	requests := append([]map[string]any(nil), f.scoreRequests...)
+	f.mu.Unlock()
+
+	// One scoring run per case, each against its test's rule, for the tile's
+	// uploaded file.
+	if len(requests) != 2 {
+		t.Fatalf("score requests = %+v", requests)
+	}
+	rules := map[string]bool{}
+	for _, req := range requests {
+		ids, _ := req["rule_ids"].([]any)
+		files, _ := req["file_ids"].([]any)
+		if len(ids) != 1 || len(files) != 1 {
+			t.Errorf("score request = %v", req)
+			continue
+		}
+		rules[ids[0].(string)] = true
+		if key, _ := req["idempotency_key"].(string); !strings.HasPrefix(key, "orc-judge-") {
+			t.Errorf("idempotency key = %q", key)
+		}
+	}
+	if !rules[brandRule] || !rules[hornsRule] {
+		t.Errorf("rules scored against = %v", rules)
+	}
+
+	// Verdicts are reused until something changes.
+	if out := orc(t, "test", "--yes", root); !strings.Contains(out, "Judged 0, reused 2") {
+		t.Errorf("second run:\n%s", out)
+	}
+}
+
+func readFile(t *testing.T, root, rel string) string {
+	t.Helper()
+
+	data, err := os.ReadFile(filepath.Join(root, rel))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return string(data)
 }
