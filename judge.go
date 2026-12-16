@@ -29,7 +29,6 @@ type judge struct{}
 // judgeConfig is the config only judging reads.
 type judgeConfig struct {
 	rules    map[string]string
-	project  *uuid.UUID
 	minScore *int
 }
 
@@ -40,13 +39,6 @@ func readJudgeConfig() (judgeConfig, error) {
 		if err := json.Unmarshal([]byte(v), &jc.rules); err != nil {
 			return jc, sdk.Errorf(sdk.CodeInvalidInput, "config.rules must map test names to scoring rule IDs or names: %v", err)
 		}
-	}
-	if v, ok := sdk.Config("project"); ok && v != "" {
-		id, err := uuid.Parse(v)
-		if err != nil {
-			return jc, sdk.Errorf(sdk.CodeInvalidInput, "config.project must be a Layer project ID, got %q", v)
-		}
-		jc.project = &id
 	}
 	if v, ok := sdk.Config("min_score"); ok && v != "" {
 		n, err := strconv.Atoi(v)
@@ -109,8 +101,8 @@ func (judge) Submit(req sdk.JudgeRequest) (*sdk.JudgeSubmission, error) {
 	}
 
 	body := api.ScoreFilesJSONRequestBody{FileIds: ids, RuleIds: &[]uuid.UUID{rule.ID}}
-	if jc.project != nil {
-		body.ProjectId = nullable.NewNullableWithValue(*jc.project)
+	if cfg.Project != nil {
+		body.ProjectId = nullable.NewNullableWithValue(*cfg.Project)
 	}
 
 	key := scoreKey(req.Case, body)
@@ -203,7 +195,7 @@ func (judge) Cancel(string) error {
 // scoringRules lists the rules in force for the workspace, and the project
 // when config.project names one.
 func scoringRules(ctx context.Context, c *layer.Client, cfg inference.Config, jc judgeConfig) ([]judging.Rule, error) {
-	resp, err := c.API.ListScoringRulesWithResponse(ctx, cfg.Workspace, &api.ListScoringRulesParams{ProjectId: jc.project})
+	resp, err := c.API.ListScoringRulesWithResponse(ctx, cfg.Workspace, &api.ListScoringRulesParams{ProjectId: cfg.Project})
 	if err != nil {
 		return nil, err
 	}

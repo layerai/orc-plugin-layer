@@ -4,6 +4,8 @@ package e2e
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -42,6 +44,23 @@ type fakeLayer struct {
 	scoreRequests []map[string]any
 	runFiles      map[string][]any
 	runRules      map[string][]any
+
+	// files are uploads that named a sha256, by file ID; states are ORC
+	// state documents by project and key.
+	files     map[string]*hashedFile
+	states    map[string]*orcState
+	mediaGets int
+}
+
+type hashedFile struct {
+	sha256, project, contentType string
+	body                         []byte
+	ready                        bool
+}
+
+type orcState struct {
+	body []byte
+	etag int
 }
 
 // Scoring rules in force in the fake workspace, and what each scores every
@@ -60,7 +79,7 @@ type upload struct {
 }
 
 func newFake(t *testing.T) *fakeLayer {
-	f := &fakeLayer{polls: map[string]int{}, runFiles: map[string][]any{}, runRules: map[string][]any{}}
+	f := &fakeLayer{polls: map[string]int{}, runFiles: map[string][]any{}, runRules: map[string][]any{}, files: map[string]*hashedFile{}, states: map[string]*orcState{}}
 
 	storage := http.NewServeMux()
 	storage.HandleFunc("POST /upload/{file}", func(w http.ResponseWriter, r *http.Request) {
@@ -75,8 +94,31 @@ func newFake(t *testing.T) *fakeLayer {
 		body, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
 		f.uploads = append(f.uploads, upload{body: string(body), contentLength: r.ContentLength, auth: r.Header.Get("Authorization")})
+		// Layer hashes the bytes of an upload that named its sha256: a match
+		// makes the file findable, a mismatch fails it.
+		if file, ok := f.files[r.PathValue("file")]; ok {
+			sum := sha256.Sum256(body)
+			file.body, file.ready = body, hex.EncodeToString(sum[:]) == file.sha256
+		}
 		f.mu.Unlock()
 		w.WriteHeader(http.StatusOK)
+	})
+	storage.HandleFunc("GET /files/{file}", func(w http.ResponseWriter, r *http.Request) {
+		// Layer's media host: public, so a request with a token is a leak.
+		if r.Header.Get("Authorization") != "" {
+			http.Error(w, "media takes no token", http.StatusBadRequest)
+			return
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		file, ok := f.files[r.PathValue("file")]
+		if !ok || !file.ready {
+			http.NotFound(w, r)
+			return
+		}
+		f.mediaGets++
+		w.Header().Set("Content-Type", file.contentType)
+		_, _ = w.Write(file.body)
 	})
 	storage.HandleFunc("GET /media/{id}", func(w http.ResponseWriter, r *http.Request) {
 		// A real PNG, so orc reads and conforms the stored output as an
@@ -102,13 +144,84 @@ func newFake(t *testing.T) *fakeLayer {
 		_ = json.NewDecoder(r.Body).Decode(&req)
 
 		f.mu.Lock()
-		file := fmt.Sprintf("22222222-2222-2222-2222-%012d", len(f.uploads)+len(f.inferences)*10+1)
+		file := fmt.Sprintf("22222222-2222-2222-2222-%012d", len(f.uploads)+len(f.inferences)*10+len(f.files)*100+1)
+		if sum, ok := req["sha256"].(string); ok {
+			project, _ := req["project_id"].(string)
+			f.files[file] = &hashedFile{sha256: sum, project: project, contentType: fmt.Sprint(req["content_type"])}
+		}
 		f.mu.Unlock()
 
 		writeJSON(w, 201, map[string]any{
 			"file_id": file, "upload_url": f.storageURL() + "/upload/" + file, "content_type": req["content_type"],
 			"upload_headers": map[string]string{"x-goog-resumable": "start", "Content-Type": fmt.Sprint(req["content_type"])},
 		})
+	})
+	api.HandleFunc("POST /v2/workspaces/{ws}/files/lookup", func(w http.ResponseWriter, r *http.Request) {
+		f.recordAuth(r)
+		var req struct {
+			Sha256    []string `json:"sha256"`
+			ProjectID string   `json:"project_id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+
+		f.mu.Lock()
+		defer f.mu.Unlock()
+
+		found := []map[string]any{}
+		for _, sum := range req.Sha256 {
+			for id, file := range f.files {
+				if file.ready && file.sha256 == sum && (req.ProjectID == "" || req.ProjectID == file.project) {
+					found = append(found, map[string]any{
+						"sha256": sum, "file_id": id, "url": f.storageURL() + "/files/" + id,
+						"size_bytes": len(file.body), "content_type": file.contentType,
+					})
+					break
+				}
+			}
+		}
+		writeJSON(w, 200, map[string]any{"files": found})
+	})
+	// ORC states, with Layer's conditional writes.
+	api.HandleFunc("GET /v2/workspaces/{ws}/projects/{project}/orc-states/{key}", func(w http.ResponseWriter, r *http.Request) {
+		f.recordAuth(r)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		st, ok := f.states[r.PathValue("project")+"/"+r.PathValue("key")]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("ETag", fmt.Sprintf(`"%d"`, st.etag))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(st.body)
+	})
+	api.HandleFunc("PUT /v2/workspaces/{ws}/projects/{project}/orc-states/{key}", func(w http.ResponseWriter, r *http.Request) {
+		f.recordAuth(r)
+		body, _ := io.ReadAll(r.Body)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+
+		key := r.PathValue("project") + "/" + r.PathValue("key")
+		st, exists := f.states[key]
+		match, none := r.Header.Get("If-Match"), r.Header.Get("If-None-Match")
+		switch {
+		case match == "" && none == "":
+			w.WriteHeader(http.StatusPreconditionRequired)
+			return
+		case none == "*" && exists, match != "" && (!exists || match != fmt.Sprintf(`"%d"`, st.etag)):
+			w.WriteHeader(http.StatusPreconditionFailed)
+			return
+		}
+
+		status := http.StatusOK
+		if !exists {
+			st, status = &orcState{}, http.StatusCreated
+			f.states[key] = st
+		}
+		st.body = body
+		st.etag++
+		w.Header().Set("ETag", fmt.Sprintf(`"%d"`, st.etag))
+		writeJSON(w, status, map[string]any{"key": r.PathValue("key"), "etag": fmt.Sprintf(`"%d"`, st.etag), "size_bytes": len(body), "updated_at": "2026-12-16T00:00:00Z"})
 	})
 	// Reference sets are found by external ref, whose key names one set, as in Layer.
 	api.HandleFunc("GET /v2/workspaces/{ws}/reference-sets", func(w http.ResponseWriter, r *http.Request) {
@@ -569,4 +682,124 @@ assert: the yeti has exactly two horns
 	if out := orc(t, "test", "--yes", root); !strings.Contains(out, "Judged 0, reused 2") {
 		t.Errorf("second run:\n%s", out)
 	}
+}
+
+const layerProject = "66666666-6666-6666-6666-666666666666"
+
+// TestOutputsAndStateLiveInLayer stores outputs with the plugin's backend,
+// in a Layer project, and the state with orc's http store in the same
+// project's ORC states: a machine with an empty .orc builds on what is there.
+func TestOutputsAndStateLiveInLayer(t *testing.T) {
+	f := newFake(t)
+	root := project(t, f, fmt.Sprintf(", project: %q", layerProject))
+	t.Setenv("ORC_STATE_HTTP_TOKEN", apiKey)
+
+	stateURL := fmt.Sprintf("%s/v2/workspaces/%s/projects/%s/orc-states/main", f.api.URL, workspace, layerProject)
+	write(t, root, "project.yaml", strings.Replace(readFile(t, root, "project.yaml"), "plugins:\n",
+		fmt.Sprintf("backend: layer\nstate: { type: http, address: %q }\nplugins:\n", stateURL), 1))
+	write(t, root, "deliverables.yaml", `version: orc/v1
+kind: Deliverable
+name: poster
+from: asset.key_art
+target: meta.feed
+`)
+	write(t, root, "targets.yaml", `version: orc-targets/v1
+id: meta.feed
+network: meta
+placement: Feed
+media: [image]
+`)
+
+	orc(t, "init", "--yes", root)
+	if out := orc(t, "build", "--yes", root); !strings.Contains(out, "Build complete: 3 built") {
+		t.Fatalf("build output:\n%s", out)
+	}
+
+	// The state is in Layer, not on this machine.
+	if _, err := os.Stat(filepath.Join(root, ".orc", "state.json")); err == nil {
+		t.Error("the state was written locally")
+	}
+	f.mu.Lock()
+	st, ok := f.states[layerProject+"/main"]
+	f.mu.Unlock()
+	if !ok {
+		t.Fatal("Layer holds no ORC state for the project")
+	}
+	var doc struct {
+		Nodes map[string]struct {
+			Outputs []string `json:"outputs"`
+		} `json:"nodes"`
+	}
+	if err := json.Unmarshal(st.body, &doc); err != nil {
+		t.Fatal(err)
+	}
+
+	// Every output is a file in the Layer project, verified by its hash.
+	f.mu.Lock()
+	outputs := 0
+	for id, node := range doc.Nodes {
+		for _, ref := range node.Outputs {
+			outputs++
+			if file := f.fileWithHash(strings.TrimPrefix(ref, "sha256:")); file == nil || file.project != layerProject {
+				t.Errorf("%s output %s is not a file in the Layer project", id, ref)
+			}
+		}
+	}
+	// The variant starts from the key art's stored file instead of a second
+	// upload of it.
+	keyArtUploads := 0
+	for _, u := range f.uploads {
+		if strings.Contains(u.body, "generated 33333333-3333-3333-3333-000000000001") {
+			keyArtUploads++
+		}
+	}
+	// Its guidance names that file.
+	keyArtFile := ""
+	for id, file := range f.files {
+		if file.ready && strings.Contains(string(file.body), "generated 33333333-3333-3333-3333-000000000001") {
+			keyArtFile = id
+		}
+	}
+	variant := f.inferences[1]
+	if g, _ := variant["guidance_files"].([]any); keyArtFile == "" || len(g) == 0 || g[0].(map[string]any)["file_id"] != keyArtFile {
+		t.Errorf("variant guidance = %v, want the stored key art %s", variant["guidance_files"], keyArtFile)
+	}
+	f.mu.Unlock()
+	if outputs != 3 {
+		t.Errorf("the state records %d outputs, want 3", outputs)
+	}
+	if keyArtUploads != 1 {
+		t.Errorf("the key art was uploaded %d times, want once", keyArtUploads)
+	}
+
+	// Another machine: no .orc at all. The plan comes from Layer's state,
+	// and lint reads the poster from Layer's media host.
+	if err := os.RemoveAll(filepath.Join(root, ".orc")); err != nil {
+		t.Fatal(err)
+	}
+	if out := orc(t, "plan", root); !strings.Contains(out, "No changes. 3 outputs up to date.") {
+		t.Errorf("plan on a fresh machine:\n%s", out)
+	}
+	cmd := exec.Command("go", "tool", "orc", "lint", root)
+	cmd.Dir = repoRoot()
+	out, _ := cmd.CombinedOutput()
+	if !strings.Contains(string(out), "Checked 1 files") {
+		t.Errorf("lint on a fresh machine did not read the poster:\n%s", out)
+	}
+	f.mu.Lock()
+	if f.mediaGets == 0 {
+		t.Error("nothing was downloaded from Layer's media host")
+	}
+	f.mu.Unlock()
+}
+
+// fileWithHash returns the ready file with a hash; f.mu must be held.
+func (f *fakeLayer) fileWithHash(sum string) *hashedFile {
+	for _, file := range f.files {
+		if file.ready && file.sha256 == sum {
+			return file
+		}
+	}
+
+	return nil
 }

@@ -25,6 +25,7 @@ import (
 	"github.com/layerai/orc/sdk"
 
 	"github.com/layerai/orc-plugin-layer/internal/inference"
+	"github.com/layerai/orc-plugin-layer/internal/storage"
 )
 
 // Version is this plugin's version.
@@ -39,7 +40,7 @@ func init() {
 		Description: sdk.Description{
 			Name:     "layer",
 			Version:  Version,
-			Types:    []string{"provider", "judge"},
+			Types:    []string{"provider", "judge", "backend"},
 			Provider: &sdk.ProviderInfo{Recipes: []string{"image.*", "video.*", "audio.*", "3d.*"}},
 			Permissions: sdk.Permissions{
 				Hosts: hosts,
@@ -52,6 +53,7 @@ func init() {
 		},
 		Provider: provider{},
 		Judge:    judge{},
+		Backend:  backend{},
 	})
 }
 
@@ -67,7 +69,7 @@ var configSchema = map[string]any{
 		"batch_size": map[string]any{"type": "integer", "description": "Outputs per asset, 1 by default"},
 		"session":    map[string]any{"type": "string", "description": "Session the runs appear under in the Layer app, orc by default"},
 		"rules":      map[string]any{"type": "object", "description": "Scoring rule ID or name per test (test.brand), for tests whose rule is not named like the test"},
-		"project":    map[string]any{"type": "string", "description": "A Layer project ID: judge with its scoring rules as well as the workspace's"},
+		"project":    map[string]any{"type": "string", "description": "A Layer project ID: the project that keeps the outputs when the project's backend is this plugin, and whose scoring rules judge tests as well as the workspace's"},
 		"min_score":  map[string]any{"type": "integer", "description": "The score from 0 to 100 a case must reach when its rule sets no threshold"},
 		"max_creative_units": map[string]any{
 			"type":        "number",
@@ -103,6 +105,13 @@ func config() (inference.Config, error) {
 	}
 	if v, ok := sdk.Config("session"); ok && v != "" {
 		cfg.Session = v
+	}
+	if v, ok := sdk.Config("project"); ok && v != "" {
+		id, err := uuid.Parse(v)
+		if err != nil {
+			return cfg, sdk.Errorf(sdk.CodeInvalidInput, "config.project must be a Layer project ID, got %q", v)
+		}
+		cfg.Project = &id
 	}
 	if v, ok := sdk.Config("max_creative_units"); ok && v != "" {
 		if cfg.MaxCreativeUnits, err = strconv.ParseFloat(v, 64); err != nil || cfg.MaxCreativeUnits <= 0 {
@@ -241,12 +250,36 @@ func (provider) Cancel(job string) error {
 
 // ---- Helpers ----
 
-// uploader uploads a stored file to Layer: the SDK starts the upload, and
-// orc streams the content from its store, so it never passes through the
-// plugin.
+// uploader gives Layer a stored file and returns its file ID. A file Layer
+// already holds with the same hash and type, such as an output this plugin's
+// backend stored, is used as it is. Otherwise the SDK starts an upload that
+// names the hash, and orc streams the content from its store, so it never
+// passes through the plugin.
 func uploader(ctx context.Context, c *layer.Client, cfg inference.Config) inference.Uploader {
 	return func(f inference.File) (uuid.UUID, error) {
-		upload, err := c.StartUpload(ctx, cfg.Workspace, "", f.MediaType, f.Size)
+		sum, err := storage.Hash(f.Ref)
+		if err != nil {
+			return uuid.Nil, err
+		}
+
+		found, err := lookup(ctx, c, cfg.Workspace, cfg.Project, []string{sum})
+		if err != nil {
+			return uuid.Nil, err
+		}
+		// A file stored under another type may be one Layer kept as uploaded,
+		// which is no generation input.
+		for _, held := range found {
+			if held.ContentType == f.MediaType {
+				return held.FileId, nil
+			}
+		}
+
+		opts := []layer.UploadOption{layer.WithSHA256(sum)}
+		if cfg.Project != nil {
+			opts = append(opts, layer.WithProject(*cfg.Project))
+		}
+
+		upload, err := c.StartUpload(ctx, cfg.Workspace, "", f.MediaType, f.Size, opts...)
 		if err != nil {
 			return uuid.Nil, err
 		}
