@@ -16,10 +16,15 @@ import (
 	"github.com/layerai/orc-plugin-layer/internal/storage"
 )
 
-// backend stores a project's outputs as files in a Layer project: each one
-// uploaded with its SHA-256, which Layer checks, and found again by it. orc
-// moves the bytes: uploads go to Google Cloud Storage through an upload
-// session the plugin opens, downloads come from Layer's media host.
+// backend stores a project's outputs as files in a Layer project, each one
+// uploaded with its SHA-256, which Layer checks. orc moves the bytes: uploads
+// go to Google Cloud Storage through an upload session the plugin opens,
+// downloads come from Layer's media host. PutURL returns the new file's ID,
+// which orc keeps in its state and passes back with every file.
+//
+// Layer's API cannot yet read a file by its ID, so Has and GetURL find the
+// file's size and URL by its hash for now. Once GET /files/{file_id} ships,
+// they read the file orc passed instead, and the hash lookup goes.
 type backend struct{}
 
 // backendClient reads the config a backend needs, config.project included.
@@ -40,10 +45,15 @@ func backendClient() (*layer.Client, inference.Config, uuid.UUID, error) {
 	return c, cfg, *cfg.Project, nil
 }
 
-func (backend) Has(refs []string) ([]sdk.File, error) {
+func (backend) Has(held []sdk.File) ([]sdk.File, error) {
 	c, cfg, project, err := backendClient()
 	if err != nil {
 		return nil, err
+	}
+
+	refs := make([]string, 0, len(held))
+	for _, f := range held {
+		refs = append(refs, f.Ref)
 	}
 
 	batches, err := storage.Hashes(refs)
@@ -58,7 +68,7 @@ func (backend) Has(refs []string) ([]sdk.File, error) {
 			return nil, protocolError(err)
 		}
 		for _, f := range found {
-			files = append(files, sdk.File{Ref: storage.Ref(f.Sha256), Size: int64(f.SizeBytes), MediaType: f.ContentType})
+			files = append(files, sdk.File{Ref: storage.Ref(f.Sha256), Size: int64(f.SizeBytes), MediaType: f.ContentType, ID: f.FileId.String()})
 		}
 	}
 
@@ -82,10 +92,12 @@ func (backend) PutURL(f sdk.File) (*sdk.Transfer, error) {
 		return nil, protocolError(err)
 	}
 
-	return &sdk.Transfer{URL: upload.SessionURL, Method: "PUT", Headers: map[string]string{"Content-Type": mediaType}}, nil
+	return &sdk.Transfer{URL: upload.SessionURL, Method: "PUT", Headers: map[string]string{"Content-Type": mediaType}, ID: upload.FileID.String()}, nil
 }
 
-func (backend) GetURL(ref string) (*sdk.Transfer, error) {
+func (backend) GetURL(f sdk.File) (*sdk.Transfer, error) {
+	ref := f.Ref
+
 	c, cfg, project, err := backendClient()
 	if err != nil {
 		return nil, err

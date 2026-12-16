@@ -246,3 +246,27 @@ func TestCategory(t *testing.T) {
 		}
 	}
 }
+
+func TestRecordedSetNeedsTheSameKey(t *testing.T) {
+	id := uuid.New()
+	e := Entity{Key: "abc"}
+
+	if _, ok := e.RecordedSet(); ok {
+		t.Error("an entity without a record has a set")
+	}
+
+	e.Resource = &Resource{Key: "abc", ID: id.String()}
+	if got, ok := e.RecordedSet(); !ok || got != id {
+		t.Errorf("RecordedSet = %v, %v", got, ok)
+	}
+
+	e.Resource = &Resource{Key: "old", ID: id.String()}
+	if _, ok := e.RecordedSet(); ok {
+		t.Error("a set made from other images was reused")
+	}
+
+	e.Resource = &Resource{Key: "abc", ID: "not-an-id"}
+	if _, ok := e.RecordedSet(); ok {
+		t.Error("a malformed ID was used")
+	}
+}

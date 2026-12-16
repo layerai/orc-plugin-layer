@@ -47,6 +47,7 @@ type fakeLayer struct {
 
 	// files are uploads that named a sha256, by file ID; states are ORC
 	// state documents by project and key.
+	setReads  int
 	files     map[string]*hashedFile
 	states    map[string]*orcState
 	mediaGets int
@@ -223,6 +224,22 @@ func newFake(t *testing.T) *fakeLayer {
 		w.Header().Set("ETag", fmt.Sprintf(`"%d"`, st.etag))
 		writeJSON(w, status, map[string]any{"key": r.PathValue("key"), "etag": fmt.Sprintf(`"%d"`, st.etag), "size_bytes": len(body), "updated_at": "2026-12-16T00:00:00Z"})
 	})
+	api.HandleFunc("GET /v2/workspaces/{ws}/reference-sets/{id}", func(w http.ResponseWriter, r *http.Request) {
+		f.recordAuth(r)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.setReads++
+		for _, set := range f.sets {
+			if set["id"] == r.PathValue("id") {
+				writeJSON(w, 200, map[string]any{
+					"reference_set_id": set["id"], "name": set["name"], "status": "complete", "has_active_finetune": false,
+					"asset_count": 1, "cover_count": 1, "assets": []any{}, "external_refs": []any{},
+				})
+				return
+			}
+		}
+		writeJSON(w, 404, map[string]any{"status": 404, "error_code": "NOT_FOUND", "detail": "no such set"})
+	})
 	// Reference sets are found by external ref, whose key names one set, as in Layer.
 	api.HandleFunc("GET /v2/workspaces/{ws}/reference-sets", func(w http.ResponseWriter, r *http.Request) {
 		f.recordAuth(r)
@@ -248,7 +265,8 @@ func newFake(t *testing.T) *fakeLayer {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 
-		for _, ref := range req["external_refs"].([]any) {
+		refs, _ := req["external_refs"].([]any)
+		for _, ref := range refs {
 			ref := ref.(map[string]any)
 			if set := f.setHolding(ref["namespace"].(string), ref["key"].(string)); set != nil {
 				w.Header().Set("Content-Type", "application/problem+json")
@@ -358,7 +376,8 @@ func newFake(t *testing.T) *fakeLayer {
 // setHolding returns the set holding an external ref; f.mu must be held.
 func (f *fakeLayer) setHolding(namespace, key string) map[string]any {
 	for _, set := range f.sets {
-		for _, ref := range set["external_refs"].([]any) {
+		refs, _ := set["external_refs"].([]any)
+		for _, ref := range refs {
 			ref := ref.(map[string]any)
 			if ref["namespace"] == namespace && ref["key"] == key {
 				return set
@@ -513,14 +532,14 @@ func TestBuildWithLayer(t *testing.T) {
 	}
 
 	// The yeti became one reference set, made from its upload: named after the
-	// entity, described by its prompt, and holding its key as an orc ref.
+	// entity and described by its prompt. Layer stores nothing of orc's on it:
+	// orc keeps the set's ID.
 	if len(f.sets) != 1 {
 		t.Fatalf("reference sets = %+v", f.sets)
 	}
 	set := f.sets[0]
-	refs, _ := set["external_refs"].([]any)
 	if set["name"] != "yeti" || set["description"] != "a white yeti with two curled horns" || set["category"] != "character" ||
-		len(set["file_ids"].([]any)) != 1 || len(refs) != 1 || refs[0].(map[string]any)["namespace"] != "orc" {
+		len(set["file_ids"].([]any)) != 1 || set["external_refs"] != nil {
 		t.Errorf("reference set = %v", set)
 	}
 	if u := f.uploads[1]; !strings.Contains(u.body, "generated 33333333") || u.auth != "" {
@@ -557,16 +576,36 @@ func TestBuildWithLayer(t *testing.T) {
 	if out := orc(t, "plan", root); !strings.Contains(out, "No changes. 2 outputs up to date.") {
 		t.Errorf("plan after build:\n%s", out)
 	}
+	uploads := len(f.uploads)
+	setID := set["id"]
 	f.mu.Unlock()
 
-	// A new prompt rebuilds both in a new process, which finds the set by
-	// its name instead of making another.
+	// orc keeps the set's ID in its state, under the entity and the plugin.
+	var st struct {
+		Resources map[string]map[string]struct {
+			Key string `json:"key"`
+			ID  string `json:"id"`
+		} `json:"resources"`
+	}
+	if err := json.Unmarshal([]byte(readFile(t, root, ".orc/state.json")), &st); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.Resources["entity.yeti"]["layer"]; got.ID != setID || got.Key == "" {
+		t.Errorf("the state's resource for the yeti = %+v, want set %v with a key", got, setID)
+	}
+
+	// A new prompt rebuilds both in a new process. orc passes back the set's
+	// ID and the files' IDs: the set is checked, not looked for, and nothing
+	// is made or uploaded again except the new key art for the variant.
 	write(t, root, "assets.yaml", strings.Replace(readFile(t, root, "assets.yaml"), "the yeti at the festival gate", "the yeti at the winter gate", 1))
 	orc(t, "build", "--yes", root)
 
 	f.mu.Lock()
-	if len(f.sets) != 1 || len(f.inferences) != 4 {
-		t.Errorf("after the second build: %d sets, %d runs; want 1 and 4", len(f.sets), len(f.inferences))
+	if len(f.sets) != 1 || len(f.inferences) != 4 || f.setReads == 0 {
+		t.Errorf("after the second build: %d sets, %d runs, %d set reads; want 1, 4 and some", len(f.sets), len(f.inferences), f.setReads)
+	}
+	if got := len(f.uploads) - uploads; got != 1 {
+		t.Errorf("the second build uploaded %d files, want only the new key art", got)
 	}
 }
 

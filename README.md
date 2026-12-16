@@ -56,14 +56,15 @@ retried submit returns the first run instead of paying for another. An interrupt
 resumes the runs it started.
 
 Each entity becomes a reference set in your workspace, named after the entity and described by its
-prompt, so it shows in the Layer app and can be trained like any other. The plugin finds it again by
-a key of its images (an external ref in the `orc` namespace), and makes it once: changing the
+prompt, so it shows in the Layer app and can be trained like any other. The plugin reports the set's
+ID to orc, which keeps it in the project's state with a key of the entity's images and passes it
+back on every build: the set is made once, and Layer is never asked to find it. Changing the
 entity's images makes a new set, and the old one stays as it was. A set archived in Layer stops the
-build until it is restored or the entity changes.
+build until it is restored or the entity changes; a set deleted in Layer is made again.
 
 Input files are uploaded to Layer through orc, straight from its store; the plugin never reads
-them. A file Layer already holds with the same SHA-256 and type, such as an output the backend
-stored, is used as it is, without another upload.
+them. Each upload's file ID goes to orc's state the same way, so a file is uploaded once, and an
+output the backend stored is used as it is, without another upload.
 
 ## What it does with a test
 
@@ -113,7 +114,8 @@ export ORC_STATE_HTTP_TOKEN=pat_...    # for orc's http state store, the same to
 | ORC | Layer |
 | --- | --- |
 | An output, `sha256:<hex>` | A file in `config.project`, uploaded with that SHA-256. Layer checks the bytes and finds the file by its hash |
-| Whether the backend holds an output | `POST /v2/workspaces/{workspace}/files/lookup`, by hash, in the project |
+| An output's Layer file | Its ID, which orc keeps in its state and passes back with the output |
+| Whether the backend holds an output | `POST /v2/workspaces/{workspace}/files/lookup`, by hash, in the project, until Layer can read a file by its ID |
 | Uploading an output | An upload session the plugin opens; orc sends the bytes to Google Cloud Storage |
 | Downloading an output | The file's URL on Layer's media host, which orc fetches and checks against the hash |
 | The state | `GET` and `PUT` on `/projects/{project}/orc-states/{key}`, with `If-Match`, so builders never lose each other's records |

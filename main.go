@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strconv"
 
@@ -158,8 +159,9 @@ func (provider) Submit(req sdk.Request) (*sdk.Submission, error) {
 		return nil, sdk.Errorf(sdk.CodeInternal, "reading the request: %v", err)
 	}
 
-	upload := uploader(ctx, c, cfg)
-	body, err := inference.Build(in, cfg, upload, referenceSets(ctx, c, cfg, upload), defaultModel(ctx, c, cfg))
+	made := &ledger{}
+	upload := uploader(ctx, c, cfg, made)
+	body, err := inference.Build(in, cfg, upload, referenceSets(ctx, c, cfg, upload, made), defaultModel(ctx, c, cfg))
 	if err != nil {
 		return nil, protocolError(err)
 	}
@@ -176,7 +178,7 @@ func (provider) Submit(req sdk.Request) (*sdk.Submission, error) {
 
 	sdk.Log("info", fmt.Sprintf("%s: started inference %s on %s, estimated at %.2f CU", req.Node, run.InferenceId, run.BaseModelId, price))
 
-	return &sdk.Submission{Job: run.InferenceId.String()}, nil
+	return &sdk.Submission{Job: run.InferenceId.String(), Resources: made.resources}, nil
 }
 
 func (provider) Poll(job string) (*sdk.Status, error) {
@@ -250,28 +252,31 @@ func (provider) Cancel(job string) error {
 
 // ---- Helpers ----
 
-// uploader gives Layer a stored file and returns its file ID. A file Layer
-// already holds with the same hash and type, such as an output this plugin's
-// backend stored, is used as it is. Otherwise the SDK starts an upload that
-// names the hash, and orc streams the content from its store, so it never
-// passes through the plugin.
-func uploader(ctx context.Context, c *layer.Client, cfg inference.Config) inference.Uploader {
+// ledger collects what a call makes in Layer, to report to orc as
+// resources: orc keeps them in the state and passes them back, so the plugin
+// never has to find them in Layer again.
+type ledger struct {
+	resources []sdk.Resource
+}
+
+func (l *ledger) add(of, key string, id uuid.UUID) {
+	l.resources = append(l.resources, sdk.Resource{Of: of, Key: key, ID: id.String()})
+}
+
+// uploader gives Layer a stored file and returns its file ID. A file orc
+// recorded a Layer file for, such as an output the backend stored or an input
+// uploaded before, is used as it is. Otherwise the SDK starts an upload that
+// names the file's hash, orc streams the content from its store, so it never
+// passes through the plugin, and the new file is reported to orc.
+func uploader(ctx context.Context, c *layer.Client, cfg inference.Config, made *ledger) inference.Uploader {
 	return func(f inference.File) (uuid.UUID, error) {
+		if id, err := uuid.Parse(f.ID); err == nil {
+			return id, nil
+		}
+
 		sum, err := storage.Hash(f.Ref)
 		if err != nil {
 			return uuid.Nil, err
-		}
-
-		found, err := lookup(ctx, c, cfg.Workspace, cfg.Project, []string{sum})
-		if err != nil {
-			return uuid.Nil, err
-		}
-		// A file stored under another type may be one Layer kept as uploaded,
-		// which is no generation input.
-		for _, held := range found {
-			if held.ContentType == f.MediaType {
-				return held.FileId, nil
-			}
 		}
 
 		opts := []layer.UploadOption{layer.WithSHA256(sum)}
@@ -296,6 +301,8 @@ func uploader(ctx context.Context, c *layer.Client, cfg inference.Config) infere
 		if resp.Status != 200 && resp.Status != 201 {
 			return uuid.Nil, fmt.Errorf("storage returned %d for the upload of %s", resp.Status, f.Ref)
 		}
+
+		made.add(f.Ref, "", upload.FileID)
 
 		return upload.FileID, nil
 	}
@@ -323,65 +330,55 @@ func estimate(ctx context.Context, c *layer.Client, cfg inference.Config, body a
 	return price, inference.CheckPrice(model, price, cfg.MaxCreativeUnits)
 }
 
-// knownSets caches the reference set of each entity key for the life of the
-// plugin instance, so a build looks each one up once.
-var knownSets = map[string]uuid.UUID{}
-
-// referenceSets finds an entity's reference set by its key, an external ref in
-// the orc namespace, or uploads the entity's images and creates it.
-func referenceSets(ctx context.Context, c *layer.Client, cfg inference.Config, upload inference.Uploader) inference.ReferenceSets {
+// referenceSets returns an entity's reference set: the one orc recorded for
+// this version of the entity, or a new one made from its images and reported
+// to orc. A recorded set that Layer no longer has is made again.
+func referenceSets(ctx context.Context, c *layer.Client, cfg inference.Config, upload inference.Uploader, made *ledger) inference.ReferenceSets {
 	return func(e inference.Entity) (uuid.UUID, error) {
-		if id, ok := knownSets[e.Key]; ok {
-			return id, nil
+		if id, ok := e.RecordedSet(); ok {
+			usable, err := checkReferenceSet(ctx, c, cfg, e, id)
+			if err != nil || usable {
+				return id, err
+			}
+			sdk.Log("info", fmt.Sprintf("%s: reference set %s is gone from Layer; making it again", e.Node, id))
 		}
 
-		id, found, err := findReferenceSet(ctx, c, cfg, e)
+		id, err := createReferenceSet(ctx, c, cfg, e, upload)
 		if err != nil {
 			return uuid.Nil, err
 		}
-		if !found {
-			if id, err = createReferenceSet(ctx, c, cfg, e, upload); err != nil {
-				return uuid.Nil, err
-			}
-			sdk.Log("info", fmt.Sprintf("%s: created reference set %q (%s)", e.Node, e.SetName(), id))
-		}
-
-		knownSets[e.Key] = id
+		sdk.Log("info", fmt.Sprintf("%s: created reference set %q (%s)", e.Node, e.SetName(), id))
+		made.add(e.Node, e.Key, id)
 
 		return id, nil
 	}
 }
 
-func findReferenceSet(ctx context.Context, c *layer.Client, cfg inference.Config, e inference.Entity) (uuid.UUID, bool, error) {
-	namespace := api.ExternalRefNamespace(inference.RefNamespace)
-	resp, err := c.API.ListReferenceSetsWithResponse(ctx, cfg.Workspace, &api.ListReferenceSetsParams{
-		ExternalNamespace: &namespace,
-		ExternalKey:       &e.Key,
-	})
+// checkReferenceSet reports whether a recorded set is still in Layer. An
+// archived one stops the build: someone archived it on purpose.
+func checkReferenceSet(ctx context.Context, c *layer.Client, cfg inference.Config, e inference.Entity, id uuid.UUID) (bool, error) {
+	resp, err := c.API.GetReferenceSetWithResponse(ctx, cfg.Workspace, id)
 	if err != nil {
-		return uuid.Nil, false, err
+		return false, err
+	}
+	if resp.StatusCode() == http.StatusNotFound {
+		return false, nil
 	}
 	if err := layer.CheckResponse(resp.HTTPResponse, resp.Body); err != nil {
-		return uuid.Nil, false, err
+		return false, err
 	}
 
-	sets := resp.JSON200.ReferenceSets
-	if len(sets) == 0 {
-		return uuid.Nil, false, nil
-	}
-	if sets[0].Status == api.ReferenceSetSummaryStatusArchived {
-		return uuid.Nil, false, &inference.InputError{Err: fmt.Errorf(
+	if resp.JSON200.Status == api.GetReferenceSetOutputStatusArchived {
+		return false, &inference.InputError{Err: fmt.Errorf(
 			"the reference set for %s (%s) is archived in Layer: restore it, or change the entity's images to make a new one",
-			e.Node, sets[0].ReferenceSetId,
+			e.Node, id,
 		)}
 	}
 
-	return sets[0].ReferenceSetId, true, nil
+	return true, nil
 }
 
-// createReferenceSet uploads the entity's images and makes its set, holding
-// the entity's key. When another build made the set first, Layer refuses the
-// key and names that set, and the plugin uses it.
+// createReferenceSet uploads the entity's images and makes its set.
 func createReferenceSet(ctx context.Context, c *layer.Client, cfg inference.Config, e inference.Entity, upload inference.Uploader) (uuid.UUID, error) {
 	fileIDs := make([]uuid.UUID, 0, len(e.Files))
 	for _, f := range e.Files {
@@ -392,12 +389,10 @@ func createReferenceSet(ctx context.Context, c *layer.Client, cfg inference.Conf
 		fileIDs = append(fileIDs, id)
 	}
 
-	refs := []api.ExternalRefBody{{Namespace: api.ExternalRefNamespace(inference.RefNamespace), Key: e.Key}}
 	body := api.CreateReferenceSetV2JSONRequestBody{
-		Name:         e.SetName(),
-		Category:     api.CreateReferenceSetRequestCategory(e.Category),
-		FileIds:      &fileIDs,
-		ExternalRefs: &refs,
+		Name:     e.SetName(),
+		Category: api.CreateReferenceSetRequestCategory(e.Category),
+		FileIds:  &fileIDs,
 	}
 	if description := e.SetDescription(); description != "" {
 		body.Description = nullable.NewNullableWithValue(description)
@@ -407,13 +402,7 @@ func createReferenceSet(ctx context.Context, c *layer.Client, cfg inference.Conf
 	if err != nil {
 		return uuid.Nil, err
 	}
-
-	err = layer.CheckResponse(resp.HTTPResponse, resp.Body)
-	var conflict *layer.Error
-	if errors.As(err, &conflict) && conflict.ErrorCode == "EXTERNAL_REF_TAKEN" {
-		return uuid.Parse(conflict.ExistingID)
-	}
-	if err != nil {
+	if err := layer.CheckResponse(resp.HTTPResponse, resp.Body); err != nil {
 		return uuid.Nil, err
 	}
 

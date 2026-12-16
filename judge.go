@@ -70,7 +70,7 @@ func (judge) Submit(req sdk.JudgeRequest) (*sdk.JudgeSubmission, error) {
 	var files []inference.File
 	for _, f := range req.Output.Files {
 		if judging.Judgeable(f.MediaType) {
-			files = append(files, inference.File{Ref: f.Ref, Size: f.Size, MediaType: f.MediaType})
+			files = append(files, inference.File{Ref: f.Ref, Size: f.Size, MediaType: f.MediaType, ID: f.ID})
 		}
 	}
 	if len(files) == 0 {
@@ -90,7 +90,8 @@ func (judge) Submit(req sdk.JudgeRequest) (*sdk.JudgeSubmission, error) {
 		return nil, protocolError(err)
 	}
 
-	upload := uploader(ctx, c, cfg)
+	made := &ledger{}
+	upload := uploader(ctx, c, cfg, made)
 	ids := make([]uuid.UUID, 0, len(files))
 	for _, f := range files {
 		id, err := upload(f)
@@ -121,7 +122,7 @@ func (judge) Submit(req sdk.JudgeRequest) (*sdk.JudgeSubmission, error) {
 
 	sdk.Log("info", fmt.Sprintf("%s: scoring %d files against %q, scoring run %s", req.Case, len(ids), rule.Name, run))
 
-	return &sdk.JudgeSubmission{Job: judging.Job{Run: run, Rule: rule.ID, PassScore: passScore}.String()}, nil
+	return &sdk.JudgeSubmission{Job: judging.Job{Run: run, Rule: rule.ID, PassScore: passScore}.String(), Resources: made.resources}, nil
 }
 
 func (judge) Poll(raw string) (*sdk.JudgeStatus, error) {
