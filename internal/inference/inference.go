@@ -116,9 +116,10 @@ func Modality(recipe string) (string, error) {
 	return "", fmt.Errorf("recipe %q: the Layer plugin handles image.*, video.*, audio.* and 3d.* recipes", recipe)
 }
 
-// Build turns an ORC request into a Layer inference request. Input files are
-// uploaded with upload; a missing model is filled in with defaultModel.
-func Build(req Request, cfg Config, upload Uploader, defaultModel DefaultModel) (api.ExecuteInferenceV2Request, error) {
+// Build turns an ORC request into a Layer inference request. An entity's
+// images become its reference set, from sets; upstream outputs are uploaded
+// with upload; a missing model is filled in with defaultModel.
+func Build(req Request, cfg Config, upload Uploader, sets ReferenceSets, defaultModel DefaultModel) (api.ExecuteInferenceV2Request, error) {
 	var out api.ExecuteInferenceV2Request
 
 	modality, err := Modality(req.Recipe)
@@ -171,6 +172,14 @@ func Build(req Request, cfg Config, upload Uploader, defaultModel DefaultModel) 
 		body["guidance_files"] = guidance
 	}
 
+	refSets, err := referenceSets(req, sets)
+	if err != nil {
+		return out, err
+	}
+	if len(refSets) > 0 {
+		body["reference_sets"] = refSets
+	}
+
 	// Through JSON, so an unknown param is an error that names it rather
 	// than a field silently dropped.
 	data, err := json.Marshal(body)
@@ -213,9 +222,32 @@ func prompt(req Request) string {
 	return strings.Join(parts, ". ")
 }
 
-// guidanceFiles uploads the files a request is built from and says how
-// Layer should use each: an entity's images are references, and an upstream
-// asset is the starting point.
+// referenceSets lists the reference sets of the entities a request uses.
+func referenceSets(req Request, sets ReferenceSets) ([]map[string]any, error) {
+	var out []map[string]any
+
+	for _, in := range req.Inputs {
+		if in.Kind != "entity" {
+			continue
+		}
+
+		entity, ok := EntityFor(in)
+		if !ok {
+			continue
+		}
+
+		id, err := sets(entity)
+		if err != nil {
+			return nil, fmt.Errorf("reference set for %s: %w", in.Node, err)
+		}
+		out = append(out, map[string]any{"set_id": id})
+	}
+
+	return out, nil
+}
+
+// guidanceFiles uploads the upstream outputs a request is built from and says
+// how Layer should use each: as the starting point.
 func guidanceFiles(req Request, modality string, upload Uploader) ([]map[string]any, error) {
 	var guidance []map[string]any
 	uploaded := map[string]uuid.UUID{}
@@ -241,26 +273,18 @@ func guidanceFiles(req Request, modality string, upload Uploader) ([]map[string]
 	}
 
 	for _, in := range req.Inputs {
-		switch in.Kind {
-		case "entity":
-			for _, ref := range entityRefs(in) {
-				if f, ok := fileFor(in, ref); ok && strings.HasPrefix(f.MediaType, "image/") {
-					if err := add(in, ref, "reference_image"); err != nil {
-						return nil, err
-					}
-				}
-			}
+		if in.Kind != "asset" {
+			continue
+		}
 
-		case "asset":
-			for _, ref := range in.Refs {
-				f, ok := fileFor(in, ref)
-				if !ok {
-					continue
-				}
-				if kind := startingPoint(modality, f.MediaType); kind != "" {
-					if err := add(in, ref, kind); err != nil {
-						return nil, err
-					}
+		for _, ref := range in.Refs {
+			f, ok := fileFor(in, ref)
+			if !ok {
+				continue
+			}
+			if kind := startingPoint(modality, f.MediaType); kind != "" {
+				if err := add(in, ref, kind); err != nil {
+					return nil, err
 				}
 			}
 		}

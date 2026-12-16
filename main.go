@@ -18,6 +18,7 @@ import (
 	"strconv"
 
 	"github.com/google/uuid"
+	"github.com/oapi-codegen/nullable"
 
 	layer "github.com/layerai/layer-go"
 	"github.com/layerai/layer-go/api"
@@ -148,7 +149,8 @@ func (provider) Submit(req sdk.Request) (*sdk.Submission, error) {
 		return nil, sdk.Errorf(sdk.CodeInternal, "reading the request: %v", err)
 	}
 
-	body, err := inference.Build(in, cfg, uploader(ctx, c, cfg), defaultModel(ctx, c, cfg))
+	upload := uploader(ctx, c, cfg)
+	body, err := inference.Build(in, cfg, upload, referenceSets(ctx, c, cfg, upload), defaultModel(ctx, c, cfg))
 	if err != nil {
 		return nil, protocolError(err)
 	}
@@ -200,6 +202,10 @@ func (provider) Poll(job string) (*sdk.Status, error) {
 			pollAfter = seconds * 1000
 		}
 		return sdk.Running(0, pollAfter), nil
+	}
+
+	if warning, err := run.ReferenceSetsWarning.Get(); err == nil && warning != "" {
+		sdk.Log("warn", fmt.Sprintf("inference %s: %s", job, warning))
 	}
 
 	assets, _ := run.Outputs.Get()
@@ -282,6 +288,103 @@ func estimate(ctx context.Context, c *layer.Client, cfg inference.Config, body a
 	model, _ := body.BaseModelId.Get()
 
 	return price, inference.CheckPrice(model, price, cfg.MaxCreativeUnits)
+}
+
+// knownSets caches the reference set of each entity key for the life of the
+// plugin instance, so a build looks each one up once.
+var knownSets = map[string]uuid.UUID{}
+
+// referenceSets finds an entity's reference set by its key, an external ref in
+// the orc namespace, or uploads the entity's images and creates it.
+func referenceSets(ctx context.Context, c *layer.Client, cfg inference.Config, upload inference.Uploader) inference.ReferenceSets {
+	return func(e inference.Entity) (uuid.UUID, error) {
+		if id, ok := knownSets[e.Key]; ok {
+			return id, nil
+		}
+
+		id, found, err := findReferenceSet(ctx, c, cfg, e)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		if !found {
+			if id, err = createReferenceSet(ctx, c, cfg, e, upload); err != nil {
+				return uuid.Nil, err
+			}
+			sdk.Log("info", fmt.Sprintf("%s: created reference set %q (%s)", e.Node, e.SetName(), id))
+		}
+
+		knownSets[e.Key] = id
+
+		return id, nil
+	}
+}
+
+func findReferenceSet(ctx context.Context, c *layer.Client, cfg inference.Config, e inference.Entity) (uuid.UUID, bool, error) {
+	namespace := api.ExternalRefNamespace(inference.RefNamespace)
+	resp, err := c.API.ListReferenceSetsWithResponse(ctx, cfg.Workspace, &api.ListReferenceSetsParams{
+		ExternalNamespace: &namespace,
+		ExternalKey:       &e.Key,
+	})
+	if err != nil {
+		return uuid.Nil, false, err
+	}
+	if err := layer.CheckResponse(resp.HTTPResponse, resp.Body); err != nil {
+		return uuid.Nil, false, err
+	}
+
+	sets := resp.JSON200.ReferenceSets
+	if len(sets) == 0 {
+		return uuid.Nil, false, nil
+	}
+	if sets[0].Status == api.ReferenceSetSummaryStatusArchived {
+		return uuid.Nil, false, &inference.InputError{Err: fmt.Errorf(
+			"the reference set for %s (%s) is archived in Layer: restore it, or change the entity's images to make a new one",
+			e.Node, sets[0].ReferenceSetId,
+		)}
+	}
+
+	return sets[0].ReferenceSetId, true, nil
+}
+
+// createReferenceSet uploads the entity's images and makes its set, holding
+// the entity's key. When another build made the set first, Layer refuses the
+// key and names that set, and the plugin uses it.
+func createReferenceSet(ctx context.Context, c *layer.Client, cfg inference.Config, e inference.Entity, upload inference.Uploader) (uuid.UUID, error) {
+	fileIDs := make([]uuid.UUID, 0, len(e.Files))
+	for _, f := range e.Files {
+		id, err := upload(f)
+		if err != nil {
+			return uuid.Nil, fmt.Errorf("uploading %s: %w", f.Ref, err)
+		}
+		fileIDs = append(fileIDs, id)
+	}
+
+	refs := []api.ExternalRefBody{{Namespace: api.ExternalRefNamespace(inference.RefNamespace), Key: e.Key}}
+	body := api.CreateReferenceSetV2JSONRequestBody{
+		Name:         e.SetName(),
+		Category:     api.CreateReferenceSetRequestCategory(e.Category),
+		FileIds:      &fileIDs,
+		ExternalRefs: &refs,
+	}
+	if description := e.SetDescription(); description != "" {
+		body.Description = nullable.NewNullableWithValue(description)
+	}
+
+	resp, err := c.API.CreateReferenceSetV2WithResponse(ctx, cfg.Workspace, &api.CreateReferenceSetV2Params{}, body)
+	if err != nil {
+		return uuid.Nil, err
+	}
+
+	err = layer.CheckResponse(resp.HTTPResponse, resp.Body)
+	var conflict *layer.Error
+	if errors.As(err, &conflict) && conflict.ErrorCode == "EXTERNAL_REF_TAKEN" {
+		return uuid.Parse(conflict.ExistingID)
+	}
+	if err != nil {
+		return uuid.Nil, err
+	}
+
+	return resp.JSON201.ReferenceSetId, nil
 }
 
 // defaultModel asks Layer for its recommended model for a modality.

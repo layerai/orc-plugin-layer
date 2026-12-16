@@ -43,7 +43,7 @@ it is never sent to storage.
 | `recipe: image.*`, `video.*`, `audio.*`, `3d.*` | An inference of that modality |
 | `params.model` | `base_model_id`; else `config.models.<modality>`; else Layer's recommended model for the modality |
 | `prompt`, plus the prompts of the entities it uses | The prompt. An asset with no prompt, such as text to speech, uses its copy |
-| An entity's reference images | Reference images |
+| An entity's images | Its reference set, which Layer applies as each model allows: reference images, a trained style, or prompt text |
 | An upstream asset's output | The starting point: `init_image`, `first_frame`, `init_video` or `init_audio`, by modality and media type |
 | `params.duration: 6s` | `duration_seconds` |
 | Any other `params` | Passed as Layer inference fields; an unknown field is an error that names it |
@@ -54,6 +54,12 @@ about 100 CU for a 5-second clip. Each asset asks for one output (`config.batch_
 Layer app under the session `orc` (`config.session`). Submissions carry an idempotency key, so a
 retried submit returns the first run instead of paying for another. An interrupted `orc build`
 resumes the runs it started.
+
+Each entity becomes a reference set in your workspace, named after the entity and described by its
+prompt, so it shows in the Layer app and can be trained like any other. The plugin finds it again by
+a key of its images (an external ref in the `orc` namespace), and makes it once: changing the
+entity's images makes a new set, and the old one stays as it was. A set archived in Layer stops the
+build until it is restored or the entity changes.
 
 Input files are uploaded to Layer through orc, straight from its store; the plugin never reads
 them.
