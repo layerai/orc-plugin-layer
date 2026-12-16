@@ -11,7 +11,9 @@
       "initial-version": "0.1.0",
       "extra-files": [
         "main.go"
-      ]
+      ],
+      "draft": true,
+      "force-tag-creation": true
     }
   }
 }
