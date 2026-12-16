@@ -65,6 +65,10 @@ type Config struct {
 
 	// MaxCreativeUnits is the most one run may cost, by Layer's estimate.
 	MaxCreativeUnits float64
+
+	// Project is the Layer project that keeps stored outputs and whose
+	// scoring rules judge tests, when the config names one.
+	Project *uuid.UUID
 }
 
 // DefaultMaxCreativeUnits is the most one run may cost unless

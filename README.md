@@ -4,8 +4,8 @@ The [Layer](https://layer.ai) plugin for [ORC](https://github.com/layerai/orc), 
 for Creatives. It builds a project's assets with Layer: images, video, audio and 3D, on any model
 Layer offers, paid in Creative Units from your workspace.
 
-> Status: early. The plugin is a provider and a judge; the storage backend and the other plugin
-> types follow.
+> Status: early. The plugin is a provider, a judge and a storage backend; the other plugin types
+> follow.
 
 ## Use it
 
@@ -62,7 +62,8 @@ entity's images makes a new set, and the old one stays as it was. A set archived
 build until it is restored or the entity changes.
 
 Input files are uploaded to Layer through orc, straight from its store; the plugin never reads
-them.
+them. A file Layer already holds with the same SHA-256 and type, such as an output the backend
+stored, is used as it is, without another upload.
 
 ## What it does with a test
 
@@ -83,6 +84,47 @@ none of those is refused. Scoring spends Creative Units; `orc test` says how man
 send and asks first. orc keeps each verdict and judges a case again only when the test, the
 output or the judge changes.
 
+## Keeping outputs and state in Layer
+
+With `backend: layer`, a project's outputs are files in a Layer project, so everyone who builds the
+project against it shares them. Keep the state there too, with orc's built-in `http` state store
+and the project's ORC states:
+
+```yaml
+# project.yaml
+backend: layer
+state:
+  type: http
+  address: https://api.app.layer.ai/api/v2/workspaces/7c1f.../projects/9a2e.../orc-states/main
+plugins:
+  layer:
+    source: layerai/orc-plugin-layer
+    version: "~> 0.2"
+    config:
+      workspace: 7c1f...
+      project: 9a2e...          # the Layer project that keeps the outputs
+```
+
+```sh
+export ORC_CREDENTIAL_LAYER=pat_...    # for the plugin
+export ORC_STATE_HTTP_TOKEN=pat_...    # for orc's http state store, the same token
+```
+
+| ORC | Layer |
+| --- | --- |
+| An output, `sha256:<hex>` | A file in `config.project`, uploaded with that SHA-256. Layer checks the bytes and finds the file by its hash |
+| Whether the backend holds an output | `POST /v2/workspaces/{workspace}/files/lookup`, by hash, in the project |
+| Uploading an output | An upload session the plugin opens; orc sends the bytes to Google Cloud Storage |
+| Downloading an output | The file's URL on Layer's media host, which orc fetches and checks against the hash |
+| The state | `GET` and `PUT` on `/projects/{project}/orc-states/{key}`, with `If-Match`, so builders never lose each other's records |
+
+The state's key (`main` above) names a branch or environment: point another branch at another key
+to build it apart. Layer processes the media types it knows (images, video, audio, 3D) and keeps
+any other file, such as a placeholder's JSON or a PDF, as uploaded, up to 100 MB.
+
+Files on Layer's media host are reachable by anyone who has their URL, whether or not the project
+is members-only. Only project members can look a file up by its hash or read the state.
+
 ## Config
 
 | Key | Meaning |
@@ -93,7 +135,7 @@ output or the judge changes.
 | `session` | Session name in the Layer app, `orc` by default |
 | `max_creative_units` | The most one run may cost, by Layer's estimate; 25 by default |
 | `rules` | Scoring rule per test, `{ test.brand: <rule ID or name> }`, for tests whose rule is not named like the test |
-| `project` | A Layer project ID: judge with its scoring rules as well as the workspace's |
+| `project` | A Layer project ID: the project that keeps the outputs with `backend: layer` (required then), and whose scoring rules judge tests as well as the workspace's |
 | `min_score` | The score from 0 to 100 a case must reach when its rule sets no threshold |
 | `base_url` | Another Layer stack's API |
 
