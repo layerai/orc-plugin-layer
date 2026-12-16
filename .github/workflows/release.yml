@@ -15,7 +15,7 @@ permissions: {}
 jobs:
   # Keeps a release pull request open with the next version and changelog,
   # built from the Conventional Commit titles merged since the last release.
-  # Merging it tags the release and creates the GitHub release.
+  # Merging it tags the release and creates it as a draft.
   release-please:
     runs-on: ubuntu-latest
     permissions:
@@ -31,8 +31,9 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
-  # Builds the plugin and attaches plugin.wasm and its checksum to the
-  # release: the assets orc init downloads.
+  # Builds the plugin, attaches plugin.wasm and its checksum (the assets orc
+  # init downloads) to the draft release, then publishes it. The repository
+  # has immutable releases, so files can only be added before publishing.
   plugin:
     needs: release-please
     if: needs.release-please.outputs.release_created == 'true'
@@ -56,3 +57,4 @@ jobs:
         run: |
           sha256sum plugin.wasm | cut -d' ' -f1 > plugin.wasm.sha256
           gh release upload "$TAG" plugin.wasm plugin.wasm.sha256 --clobber
+          gh release edit "$TAG" --draft=false
