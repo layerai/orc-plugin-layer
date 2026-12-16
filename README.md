@@ -47,7 +47,9 @@ it is never sent to storage.
 | `params.duration: 6s` | `duration_seconds` |
 | Any other `params` | Passed as Layer inference fields; an unknown field is an error that names it |
 
-Each asset asks for one output (`config.batch_size` changes that), and every run appears in the
+Before each run the plugin asks Layer for its price, and refuses a run estimated above
+`config.max_creative_units` (25 by default), before anything is charged: some video models cost
+about 100 CU for a 5-second clip. Each asset asks for one output (`config.batch_size` changes that), and every run appears in the
 Layer app under the session `orc` (`config.session`). Submissions carry an idempotency key, so a
 retried submit returns the first run instead of paying for another. An interrupted `orc build`
 resumes the runs it started.
@@ -63,6 +65,7 @@ them.
 | `models` | Base model per modality, `{ image: flux-dev, video: ... }` |
 | `batch_size` | Outputs per asset, 1 by default |
 | `session` | Session name in the Layer app, `orc` by default |
+| `max_creative_units` | The most one run may cost, by Layer's estimate; 25 by default |
 | `base_url` | Another Layer stack's API |
 
 ## How it is built

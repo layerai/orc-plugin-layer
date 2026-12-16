@@ -173,3 +173,20 @@ func TestClassify(t *testing.T) {
 		t.Errorf("RetryAfterMS = %d", c.RetryAfterMS)
 	}
 }
+
+func TestCheckPrice(t *testing.T) {
+	if err := CheckPrice("flux-dev", 1.2, 25); err != nil {
+		t.Errorf("a run under the limit: %v", err)
+	}
+	if err := CheckPrice("flux-dev", 25, 25); err != nil {
+		t.Errorf("a run at the limit: %v", err)
+	}
+
+	err := CheckPrice("seedance-v2.5", 98.2, 25)
+	if err == nil || !strings.Contains(err.Error(), "seedance-v2.5 is estimated at 98.20 CU") || !strings.Contains(err.Error(), "max_creative_units (25)") {
+		t.Fatalf("err = %v", err)
+	}
+	if c := Classify(err); c.Code != CodeInvalidInput || c.Retryable {
+		t.Errorf("classified as %+v", c)
+	}
+}

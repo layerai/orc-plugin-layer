@@ -64,13 +64,17 @@ var configSchema = map[string]any{
 		"models":     map[string]any{"type": "object", "description": "Base model per modality (image, video, audio, three_d), when an asset does not set params.model"},
 		"batch_size": map[string]any{"type": "integer", "description": "Outputs per asset, 1 by default"},
 		"session":    map[string]any{"type": "string", "description": "Session the runs appear under in the Layer app, orc by default"},
+		"max_creative_units": map[string]any{
+			"type":        "number",
+			"description": fmt.Sprintf("The most one run may cost in Creative Units, by Layer's estimate; %g by default", inference.DefaultMaxCreativeUnits),
+		},
 	},
 }
 
 // ---- Config and client ----
 
 func config() (inference.Config, error) {
-	cfg := inference.Config{BaseURL: layer.DefaultBaseURL, BatchSize: 1, Session: "orc"}
+	cfg := inference.Config{BaseURL: layer.DefaultBaseURL, BatchSize: 1, Session: "orc", MaxCreativeUnits: inference.DefaultMaxCreativeUnits}
 
 	raw, _ := sdk.Config("workspace")
 	workspace, err := uuid.Parse(raw)
@@ -94,6 +98,11 @@ func config() (inference.Config, error) {
 	}
 	if v, ok := sdk.Config("session"); ok && v != "" {
 		cfg.Session = v
+	}
+	if v, ok := sdk.Config("max_creative_units"); ok && v != "" {
+		if cfg.MaxCreativeUnits, err = strconv.ParseFloat(v, 64); err != nil || cfg.MaxCreativeUnits <= 0 {
+			return cfg, sdk.Errorf(sdk.CodeInvalidInput, "config.max_creative_units must be a positive number, got %q", v)
+		}
 	}
 
 	return cfg, nil
@@ -140,12 +149,17 @@ func (provider) Submit(req sdk.Request) (*sdk.Submission, error) {
 		return nil, protocolError(err)
 	}
 
+	price, err := estimate(ctx, c, cfg, body)
+	if err != nil {
+		return nil, protocolError(err)
+	}
+
 	run, err := c.RunInference(ctx, cfg.Workspace, body, layer.WithIdempotencyKey(idempotencyKey(req.Node, body)))
 	if err != nil {
 		return nil, protocolError(err)
 	}
 
-	sdk.Log("info", fmt.Sprintf("%s: started inference %s on %s", req.Node, run.InferenceId, run.BaseModelId))
+	sdk.Log("info", fmt.Sprintf("%s: started inference %s on %s, estimated at %.2f CU", req.Node, run.InferenceId, run.BaseModelId, price))
 
 	return &sdk.Submission{Job: run.InferenceId.String()}, nil
 }
@@ -242,6 +256,28 @@ func uploader(ctx context.Context, c *layer.Client, cfg inference.Config) infere
 
 		return upload.FileID, nil
 	}
+}
+
+// estimate asks Layer what the run will cost and refuses it above
+// config.max_creative_units. The estimate takes the same fields as the run.
+func estimate(ctx context.Context, c *layer.Client, cfg inference.Config, body api.ExecuteInferenceV2Request) (float64, error) {
+	var req api.EstimateInferencePriceV2JSONRequestBody
+	if err := remarshal(body, &req); err != nil {
+		return 0, sdk.Errorf(sdk.CodeInternal, "building the price estimate: %v", err)
+	}
+
+	resp, err := c.API.EstimateInferencePriceV2WithResponse(ctx, cfg.Workspace, &api.EstimateInferencePriceV2Params{}, req)
+	if err != nil {
+		return 0, err
+	}
+	if err := layer.CheckResponse(resp.HTTPResponse, resp.Body); err != nil {
+		return 0, err
+	}
+
+	price := resp.JSON200.EstimatedPriceCreativeUnits
+	model, _ := body.BaseModelId.Get()
+
+	return price, inference.CheckPrice(model, price, cfg.MaxCreativeUnits)
 }
 
 // defaultModel asks Layer for its recommended model for a modality.

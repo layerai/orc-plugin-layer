@@ -62,6 +62,27 @@ type Config struct {
 
 	// Session groups the runs in the Layer app.
 	Session string
+
+	// MaxCreativeUnits is the most one run may cost, by Layer's estimate.
+	MaxCreativeUnits float64
+}
+
+// DefaultMaxCreativeUnits is the most one run may cost unless
+// config.max_creative_units says otherwise: enough for an image or a short
+// clip on most models, not for the most expensive video models.
+const DefaultMaxCreativeUnits = 25.0
+
+// CheckPrice refuses a run whose estimated price is above the limit. Nothing
+// has been charged yet, so the user can raise the limit or pick another model.
+func CheckPrice(model string, estimate, limit float64) error {
+	if estimate <= limit {
+		return nil
+	}
+
+	return &InputError{Err: fmt.Errorf(
+		"%s is estimated at %.2f CU for this run, above config.max_creative_units (%g): raise the limit, or set a cheaper model on the asset (model: ...)",
+		model, estimate, limit,
+	)}
 }
 
 // ---- Building a request ----

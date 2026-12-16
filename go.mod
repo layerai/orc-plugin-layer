@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/google/uuid v1.6.0
-	github.com/layerai/layer-go v0.1.0
+	github.com/layerai/layer-go v0.2.0
 	github.com/layerai/orc/sdk v0.3.0
 )
 
@@ -16,7 +16,7 @@ require (
 	github.com/gobwas/glob v0.2.3 // indirect
 	github.com/ianlancetaylor/demangle v0.0.0-20240805132620-81f5be970eca // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
-	github.com/layerai/orc v0.3.0 // indirect
+	github.com/layerai/orc v0.4.0 // indirect
 	github.com/oapi-codegen/nullable v1.2.0 // indirect
 	github.com/oapi-codegen/runtime v1.10.0 // indirect
 	github.com/spf13/cobra v1.10.2 // indirect
