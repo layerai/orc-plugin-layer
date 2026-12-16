@@ -37,6 +37,18 @@ type Input struct {
 	EntityType string            `json:"entity_type,omitempty"`
 	Prompt     string            `json:"prompt,omitempty"`
 	Text       string            `json:"text,omitempty"`
+
+	// Resource is what the plugin made of this input before, as orc
+	// recorded it: an entity's reference set.
+	Resource *Resource `json:"resource,omitempty"`
+}
+
+// Resource is something the plugin made in Layer for an ORC thing, which
+// orc keeps and passes back: its ID, and Key, the version of the thing it
+// was made from.
+type Resource struct {
+	Key string `json:"key,omitempty"`
+	ID  string `json:"id"`
 }
 
 // File is a stored file orc describes.
@@ -44,6 +56,9 @@ type File struct {
 	Ref       string `json:"ref"`
 	Size      int64  `json:"size"`
 	MediaType string `json:"media_type"`
+
+	// ID is the Layer file orc recorded for the ref, when there is one.
+	ID string `json:"id,omitempty"`
 }
 
 // ---- Config ----

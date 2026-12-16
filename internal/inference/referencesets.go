@@ -13,16 +13,14 @@ import (
 // An entity's images reach Layer as a reference set, so Layer decides how to
 // apply them for each model (reference images, a LoRA, prompt text) and the
 // entity shows in the Layer app. Layer's API cannot change a set's files, so
-// each version of an entity has a set of its own, which holds a key of its
-// content as an external ref in the orc namespace: the plugin finds the set
-// again by that key, and creates it once.
+// each version of an entity has a set of its own. The plugin reports the set
+// to orc as the entity's resource, with a key of what it was made from, and
+// orc passes it back: the set is reused while the key matches, and Layer is
+// never asked to find it.
 //
 // Layer gives a model the set's name as the reference's anchor, and its
 // description as prompt text when no file applies, so the name is the
 // entity's own and the description is its prompt; the key goes in neither.
-
-// RefNamespace is the external ref namespace ORC's keys live in.
-const RefNamespace = "orc"
 
 // Entity is the part of an entity input a reference set is made from.
 type Entity struct {
@@ -41,6 +39,21 @@ type Entity struct {
 
 	// Prompt describes the entity, for models that read the set as text.
 	Prompt string
+
+	// Resource is the set orc recorded for the entity, if any.
+	Resource *Resource
+}
+
+// RecordedSet returns the set orc recorded for this version of the entity:
+// one made from the same key.
+func (e Entity) RecordedSet() (uuid.UUID, bool) {
+	if e.Resource == nil || e.Resource.Key != e.Key {
+		return uuid.Nil, false
+	}
+
+	id, err := uuid.Parse(e.Resource.ID)
+
+	return id, err == nil
 }
 
 // ReferenceSets returns the reference set for an entity, creating it when it
@@ -81,6 +94,7 @@ func EntityFor(in Input) (Entity, bool) {
 		Category: Category(in.EntityType),
 		Files:    files,
 		Prompt:   in.Prompt,
+		Resource: in.Resource,
 	}, true
 }
 
