@@ -23,6 +23,18 @@ func (r *recorder) upload(f File) (uuid.UUID, error) {
 
 func noDefault(string) (string, error) { return "", errors.New("no default wanted") }
 
+// setRecorder answers reference set lookups with IDs from the entity key.
+type setRecorder struct {
+	entities []Entity
+}
+
+func (r *setRecorder) set(e Entity) (uuid.UUID, error) {
+	r.entities = append(r.entities, e)
+	return uuid.NewSHA1(uuid.Nil, []byte(e.Key)), nil
+}
+
+func noSets(Entity) (uuid.UUID, error) { return uuid.Nil, errors.New("no reference set wanted") }
+
 func bodyJSON(t *testing.T, v any) map[string]any {
 	t.Helper()
 
@@ -52,7 +64,8 @@ func TestBuildAnImageFromAnEntity(t *testing.T) {
 		Inputs: []Input{yeti},
 	}
 
-	out, err := Build(req, Config{Session: "orc"}, rec.upload, noDefault)
+	sets := &setRecorder{}
+	out, err := Build(req, Config{Session: "orc"}, rec.upload, sets.set, noDefault)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,12 +78,16 @@ func TestBuildAnImageFromAnEntity(t *testing.T) {
 		t.Errorf("prompt = %q", body["prompt"])
 	}
 
-	guidance := body["guidance_files"].([]any)
-	if len(guidance) != 1 || guidance[0].(map[string]any)["type"] != "reference_image" {
-		t.Errorf("guidance = %v", guidance)
+	// The yeti is its reference set, not files uploaded with the run.
+	refSets := body["reference_sets"].([]any)
+	if len(refSets) != 1 || refSets[0].(map[string]any)["set_id"] == "" {
+		t.Errorf("reference sets = %v", refSets)
 	}
-	if len(rec.uploaded) != 1 || rec.uploaded[0].Ref != "sha256:front" {
-		t.Errorf("uploaded = %v", rec.uploaded)
+	if len(sets.entities) != 1 || sets.entities[0].Category != "character" || sets.entities[0].Files[0].Ref != "sha256:front" {
+		t.Errorf("entities = %+v", sets.entities)
+	}
+	if _, ok := body["guidance_files"]; ok || len(rec.uploaded) != 0 {
+		t.Errorf("guidance = %v, uploaded = %v", body["guidance_files"], rec.uploaded)
 	}
 }
 
@@ -82,7 +99,7 @@ func TestBuildAVideoFromAnUpstreamImage(t *testing.T) {
 		Inputs: []Input{{Node: "asset.key_art", Kind: "asset", Refs: []string{"sha256:art"}, Files: []File{{Ref: "sha256:art", Size: 5, MediaType: "image/png"}}}},
 	}
 
-	out, err := Build(req, Config{Models: map[string]string{"video": "kling-2"}}, rec.upload, noDefault)
+	out, err := Build(req, Config{Models: map[string]string{"video": "kling-2"}}, rec.upload, noSets, noDefault)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +119,7 @@ func TestBuildSpeechFromCopy(t *testing.T) {
 		Inputs: []Input{{Node: "copy.tagline[de]", Kind: "copy", Text: "Das Fest beginnt"}},
 	}
 
-	out, err := Build(req, Config{}, (&recorder{}).upload, func(m string) (string, error) { return "eleven-v3", nil })
+	out, err := Build(req, Config{}, (&recorder{}).upload, noSets, func(m string) (string, error) { return "eleven-v3", nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +143,7 @@ func TestBuildRejects(t *testing.T) {
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			_, err := Build(tc.req, Config{}, (&recorder{}).upload, noDefault)
+			_, err := Build(tc.req, Config{}, (&recorder{}).upload, noSets, noDefault)
 			if tc.want == "" {
 				// An asset output orc did not describe is skipped, not uploaded blind.
 				if err != nil {
@@ -188,5 +205,44 @@ func TestCheckPrice(t *testing.T) {
 	}
 	if c := Classify(err); c.Code != CodeInvalidInput || c.Retryable {
 		t.Errorf("classified as %+v", c)
+	}
+}
+
+func TestEntityFor(t *testing.T) {
+	e, ok := EntityFor(yeti)
+	if !ok || e.Node != "entity.yeti" || e.Category != "character" || len(e.Files) != 1 {
+		t.Fatalf("EntityFor = %+v, %v", e, ok)
+	}
+	// The name and description are what a model reads; the key is in neither.
+	if e.SetName() != "yeti" || e.SetDescription() != yeti.Prompt || len(e.Key) != 12 {
+		t.Errorf("name = %q, description = %q, key = %q", e.SetName(), e.SetDescription(), e.Key)
+	}
+
+	// The prompt is not part of the set, so it does not change the key.
+	reworded := yeti
+	reworded.Prompt = "a taller yeti"
+	if r, _ := EntityFor(reworded); r.Key != e.Key {
+		t.Errorf("a new prompt changed the key")
+	}
+
+	// New images do.
+	redrawn := yeti
+	redrawn.Views = map[string]string{"front": "sha256:front2"}
+	redrawn.Files = []File{{Ref: "sha256:front2", Size: 10, MediaType: "image/png"}}
+	if r, _ := EntityFor(redrawn); r.Key == e.Key {
+		t.Errorf("new images kept the key")
+	}
+
+	// An entity with no images has no set.
+	if _, ok := EntityFor(Input{Node: "entity.brand", Kind: "entity", EntityType: "brand"}); ok {
+		t.Errorf("an entity without images has a set")
+	}
+}
+
+func TestCategory(t *testing.T) {
+	for entityType, want := range map[string]string{"character": "character", "prop": "object", "location": "scene", "vfx": "effect", "brand": "general", "": "general"} {
+		if got := Category(entityType); got != want {
+			t.Errorf("Category(%q) = %q, want %q", entityType, got, want)
+		}
 	}
 }

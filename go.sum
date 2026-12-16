@@ -21,8 +21,8 @@ github.com/ianlancetaylor/demangle v0.0.0-20240805132620-81f5be970eca/go.mod h1:
 github.com/inconshreveable/mousetrap v1.1.0 h1:wN+x4NVGpMsO7ErUn/mUI3vEoE6Jt13X2s0bqwp9tc8=
 github.com/inconshreveable/mousetrap v1.1.0/go.mod h1:vpF70FUmC8bwa3OWnCshd2FqLfsEA9PFc4w1p2J65bw=
 github.com/juju/gnuflag v0.0.0-20171113085948-2ce1bb71843d/go.mod h1:2PavIy+JPciBPrBUjwbNvtwB6RQlve+hkpll6QSNmOE=
-github.com/layerai/layer-go v0.2.0 h1:+v0qyeQSvff75cUEM/P0kB4244473U480Rq27oTso8g=
-github.com/layerai/layer-go v0.2.0/go.mod h1:5nFMfZ4+QkLmXmVxqRGjDThhdXlJMrWCDB2oBE622g8=
+github.com/layerai/layer-go v0.3.0 h1:yrEaQje2WpTlUa+wT+jtMBLeC4iJpAPyTPvNILjGBJg=
+github.com/layerai/layer-go v0.3.0/go.mod h1:5nFMfZ4+QkLmXmVxqRGjDThhdXlJMrWCDB2oBE622g8=
 github.com/layerai/orc v0.4.0 h1:zHuIfpEhdZm8YMEjjUhWw58kPtVXSv2PWiDA3s6GmP8=
 github.com/layerai/orc v0.4.0/go.mod h1:X+T6WEEBVtuw5r096nuCILzie9F0L05KfgLHk9NTZI8=
 github.com/layerai/orc/sdk v0.3.0 h1:Eb98SuMRGD8ne4u+dTjTaFTp5W2BoMv/J4miIYMeOzk=

@@ -32,6 +32,7 @@ type fakeLayer struct {
 
 	inferences []map[string]any
 	estimates  int
+	sets       []map[string]any
 	apiAuth    []string
 	uploads    []upload
 	polls      map[string]int
@@ -91,6 +92,45 @@ func newFake(t *testing.T) *fakeLayer {
 			"upload_headers": map[string]string{"x-goog-resumable": "start", "Content-Type": fmt.Sprint(req["content_type"])},
 		})
 	})
+	// Reference sets are found by external ref, whose key names one set, as in Layer.
+	api.HandleFunc("GET /v2/workspaces/{ws}/reference-sets", func(w http.ResponseWriter, r *http.Request) {
+		f.recordAuth(r)
+		namespace, key := r.URL.Query().Get("external_namespace"), r.URL.Query().Get("external_key")
+
+		f.mu.Lock()
+		found := []map[string]any{}
+		if set := f.setHolding(namespace, key); set != nil {
+			found = append(found, map[string]any{
+				"reference_set_id": set["id"], "name": set["name"], "has_active_finetune": false,
+				"status": "complete", "external_refs": set["external_refs"],
+			})
+		}
+		f.mu.Unlock()
+
+		writeJSON(w, 200, map[string]any{"reference_sets": found, "pagination": map[string]any{"has_more_results": false}})
+	})
+	api.HandleFunc("POST /v2/workspaces/{ws}/reference-sets", func(w http.ResponseWriter, r *http.Request) {
+		f.recordAuth(r)
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+
+		f.mu.Lock()
+		defer f.mu.Unlock()
+
+		for _, ref := range req["external_refs"].([]any) {
+			ref := ref.(map[string]any)
+			if set := f.setHolding(ref["namespace"].(string), ref["key"].(string)); set != nil {
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(http.StatusConflict)
+				_ = json.NewEncoder(w).Encode(map[string]any{"status": 409, "error_code": "EXTERNAL_REF_TAKEN", "detail": "taken", "existing_id": set["id"]})
+				return
+			}
+		}
+
+		req["id"] = fmt.Sprintf("44444444-4444-4444-4444-%012d", len(f.sets)+1)
+		f.sets = append(f.sets, req)
+		writeJSON(w, 201, map[string]any{"reference_set_id": req["id"], "name": req["name"], "asset_count": 1, "cover_count": 1})
+	})
 	api.HandleFunc("POST /v2/workspaces/{ws}/inferences/estimate", func(w http.ResponseWriter, r *http.Request) {
 		f.recordAuth(r)
 		f.mu.Lock()
@@ -137,6 +177,20 @@ func newFake(t *testing.T) *fakeLayer {
 	t.Cleanup(f.storage.Close)
 
 	return f
+}
+
+// setHolding returns the set holding an external ref; f.mu must be held.
+func (f *fakeLayer) setHolding(namespace, key string) map[string]any {
+	for _, set := range f.sets {
+		for _, ref := range set["external_refs"].([]any) {
+			ref := ref.(map[string]any)
+			if ref["namespace"] == namespace && ref["key"] == key {
+				return set
+			}
+		}
+	}
+
+	return nil
 }
 
 func (f *fakeLayer) storageURL() string {
@@ -242,6 +296,7 @@ name: variant
 recipe: image.variation
 prompt: the same scene at dawn
 from: asset.key_art
+uses: [entity.yeti]
 `)
 
 	return root
@@ -273,6 +328,18 @@ func TestBuildWithLayer(t *testing.T) {
 	if u := f.uploads[0]; u.body != "front view of the yeti" || u.contentLength != int64(len(u.body)) || u.auth != "" {
 		t.Errorf("entity upload = %+v", u)
 	}
+
+	// The yeti became one reference set, made from its upload: named after the
+	// entity, described by its prompt, and holding its key as an orc ref.
+	if len(f.sets) != 1 {
+		t.Fatalf("reference sets = %+v", f.sets)
+	}
+	set := f.sets[0]
+	refs, _ := set["external_refs"].([]any)
+	if set["name"] != "yeti" || set["description"] != "a white yeti with two curled horns" || set["category"] != "character" ||
+		len(set["file_ids"].([]any)) != 1 || len(refs) != 1 || refs[0].(map[string]any)["namespace"] != "orc" {
+		t.Errorf("reference set = %v", set)
+	}
 	if u := f.uploads[1]; !strings.Contains(u.body, "generated 33333333") || u.auth != "" {
 		t.Errorf("key art upload = %+v", u)
 	}
@@ -285,8 +352,14 @@ func TestBuildWithLayer(t *testing.T) {
 	if keyArt["prompt"] != "the yeti at the festival gate. a white yeti with two curled horns" || keyArt["base_model_id"] != "flux-dev" || keyArt["session_name"] != "orc" {
 		t.Errorf("key art request = %v", keyArt)
 	}
-	if g := keyArt["guidance_files"].([]any); g[0].(map[string]any)["type"] != "reference_image" {
-		t.Errorf("key art guidance = %v", g)
+	for name, run := range map[string]map[string]any{"key art": keyArt, "variant": variant} {
+		refSets, _ := run["reference_sets"].([]any)
+		if len(refSets) != 1 || refSets[0].(map[string]any)["set_id"] != set["id"] {
+			t.Errorf("%s reference sets = %v", name, run["reference_sets"])
+		}
+	}
+	if _, ok := keyArt["guidance_files"]; ok {
+		t.Errorf("key art guidance = %v; the yeti's images go through its set", keyArt["guidance_files"])
 	}
 	if g := variant["guidance_files"].([]any); g[0].(map[string]any)["type"] != "init_image" {
 		t.Errorf("variant guidance = %v", g)
@@ -301,6 +374,28 @@ func TestBuildWithLayer(t *testing.T) {
 	if out := orc(t, "plan", root); !strings.Contains(out, "No changes. 2 outputs up to date.") {
 		t.Errorf("plan after build:\n%s", out)
 	}
+	f.mu.Unlock()
+
+	// A new prompt rebuilds both in a new process, which finds the set by
+	// its name instead of making another.
+	write(t, root, "assets.yaml", strings.Replace(readFile(t, root, "assets.yaml"), "the yeti at the festival gate", "the yeti at the winter gate", 1))
+	orc(t, "build", "--yes", root)
+
+	f.mu.Lock()
+	if len(f.sets) != 1 || len(f.inferences) != 4 {
+		t.Errorf("after the second build: %d sets, %d runs; want 1 and 4", len(f.sets), len(f.inferences))
+	}
+}
+
+func readFile(t *testing.T, root, rel string) string {
+	t.Helper()
+
+	data, err := os.ReadFile(filepath.Join(root, rel))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return string(data)
 }
 
 func TestRunAboveTheSpendingLimitIsRefused(t *testing.T) {
