@@ -4,8 +4,8 @@ The [Layer](https://layer.ai) plugin for [ORC](https://github.com/layerai/orc), 
 for Creatives. It builds a project's assets with Layer: images, video, audio and 3D, on any model
 Layer offers, paid in Creative Units from your workspace.
 
-> Status: early. The plugin is a provider, a judge, a storage backend and a feed of Layer's trends;
-> the other plugin types follow.
+> Status: early. The plugin is a generator, a judge, storage and a feed of Layer's trends; the
+> other plugin types follow.
 
 ## Use it
 
@@ -18,7 +18,7 @@ plugins:
     config:
       workspace: 7c1f...       # your Layer workspace ID
 routes:
-  build:
+  generate:
     "image.*": layer
     "video.*": layer
 ```
@@ -64,7 +64,7 @@ build until it is restored or the entity changes; a set deleted in Layer is made
 
 Input files are uploaded to Layer through orc, straight from its store; the plugin never reads
 them. Each upload's file ID goes to orc's state the same way, so a file is uploaded once, and an
-output the backend stored is used as it is, without another upload.
+output the plugin stored is used as it is, without another upload.
 
 ## What it does with a test
 
@@ -120,15 +120,46 @@ countries, sorted by ID. It leaves out ranks and match counts, so a board that o
 trends changes nothing. An asset built from one trend gets its title and summary in the prompt,
 and is rebuilt only when that trend changes.
 
+## Importing what you made in Layer
+
+A team that made images, video or audio in Layer before it used orc can adopt them instead of
+generating them again. Give an asset an `Import` with the ID of an inference or a file in the
+workspace:
+
+```yaml
+version: orc/v1
+kind: Import
+name: key_art
+to: asset.key_art
+id: 3f2a9c1e-...     # an inference ID, or a file ID
+```
+
+`orc plan` shows it as `< asset.key_art  import 3f2a9c1e-...`, and `orc build` makes the
+inference's outputs, or the file, the asset's outputs at its current hash. Nothing is generated and
+nothing is charged. An inference still running is polled until it finishes. `orc state import
+asset.key_art 3f2a9c1e-...` does the same at once, without a document, once what the asset is made from is built.
+
+| Import | What happens |
+| --- | --- |
+| An inference that finished | Its outputs become the asset's, in order |
+| An inference still running | orc polls it like one it started |
+| A file | It becomes the asset's one output, once Layer has finished processing it |
+| A file of the wrong kind | Refused: an `image.*` asset takes images, `video.*` video, `audio.*` audio, and `3d.*` anything else |
+| An ID the workspace does not have | Refused, naming the workspace |
+
+A file Layer knows the SHA-256 of goes into orc's state under that hash, so an asset built from
+the imported one uses the Layer file instead of uploading it again. After the import, the asset is
+orc's like any other: changing its prompt or inputs generates it again.
+
 ## Keeping outputs and state in Layer
 
-With `backend: layer`, a project's outputs are files in a Layer project, so everyone who builds the
+With `storage: layer`, a project's outputs are files in a Layer project, so everyone who builds the
 project against it shares them. Keep the state there too, with orc's built-in `http` state store
 and the project's ORC states:
 
 ```yaml
 # project.yaml
-backend: layer
+storage: layer
 state:
   type: http
   address: https://api.app.layer.ai/api/v2/workspaces/7c1f.../projects/9a2e.../orc-states/main
@@ -150,7 +181,7 @@ export ORC_STATE_HTTP_TOKEN=pat_...    # for orc's http state store, the same to
 | --- | --- |
 | An output, `sha256:<hex>` | A file in `config.project`, uploaded with that SHA-256. Layer checks the bytes |
 | An output's Layer file | Its ID, which orc keeps in its state and passes back with the output |
-| Whether the backend holds an output | `POST /v2/workspaces/{workspace}/files/batch-get` with the IDs orc kept. A file counts when it has the output's hash, is in the project, and its upload finished |
+| Whether the storage holds an output | `POST /v2/workspaces/{workspace}/files/batch-get` with the IDs orc kept. A file counts when it has the output's hash, is in the project, and its upload finished |
 | Uploading an output | An upload session the plugin opens; orc sends the bytes to Google Cloud Storage |
 | Downloading an output | The file's URL on Layer's media host, which orc fetches and checks against the hash |
 | The state | `GET` and `PUT` on `/projects/{project}/orc-states/{key}`, with `If-Match`, so builders never lose each other's records |
@@ -172,7 +203,7 @@ is members-only. Only project members can read a file's details by its ID or rea
 | `session` | Session name in the Layer app, `orc` by default |
 | `max_creative_units` | The most one run may cost, by Layer's estimate; 25 by default |
 | `rules` | Scoring rule per test, `{ test.brand: <rule ID or name> }`, for tests whose rule is not named like the test |
-| `project` | A Layer project ID: the project that keeps the outputs with `backend: layer` (required then), and whose scoring rules judge tests as well as the workspace's |
+| `project` | A Layer project ID: the project that keeps the outputs with `storage: layer` (required then), and whose scoring rules judge tests as well as the workspace's |
 | `min_score` | The score from 0 to 100 a case must reach when its rule sets no threshold |
 | `base_url` | Another Layer stack's API |
 
