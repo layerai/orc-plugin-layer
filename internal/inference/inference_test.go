@@ -130,6 +130,27 @@ func TestBuildSpeechFromCopy(t *testing.T) {
 	}
 }
 
+// A trend from a feed guides the prompt; a date from one does not.
+func TestBuildWithFeedValues(t *testing.T) {
+	req := Request{
+		Node: "asset.banner", Recipe: "image.banner", Prompt: "A festival banner", Params: map[string]any{"model": "flux"},
+		Inputs: []Input{
+			{Node: "feed.trends#8a1f", Kind: "feed", Data: json.RawMessage(`{"id":"8a1f","title":"Snow forts","summary":"Players build forts together."}`)},
+			{Node: "feed.liveops.event", Kind: "feed", Data: json.RawMessage(`"Winter Festival"`), Text: "Winter Festival"},
+			{Node: "feed.liveops.end_date", Kind: "feed", Data: json.RawMessage(`{"end":"2027-01-06"}`)},
+		},
+	}
+
+	out, err := Build(req, Config{}, (&recorder{}).upload, noSets, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := bodyJSON(t, out)["prompt"]; got != "A festival banner. Snow forts: Players build forts together. Winter Festival" {
+		t.Errorf("prompt = %q", got)
+	}
+}
+
 func TestBuildRejects(t *testing.T) {
 	cases := map[string]struct {
 		req  Request

@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -51,6 +52,11 @@ type fakeLayer struct {
 	files     map[string]*hashedFile
 	states    map[string]*orcState
 	mediaGets int
+
+	// trends are what the trends endpoint lists, a page at a time;
+	// trendQueries are the queries it got.
+	trends       []map[string]any
+	trendQueries []string
 }
 
 type hashedFile struct {
@@ -330,6 +336,22 @@ func newFake(t *testing.T) *fakeLayer {
 		writeJSON(w, 200, run)
 	})
 
+	api.HandleFunc("GET /v2/workspaces/{ws}/trends", func(w http.ResponseWriter, r *http.Request) {
+		f.recordAuth(r)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.trendQueries = append(f.trendQueries, r.URL.RawQuery)
+
+		// Pages of two, whatever the limit, so the plugin has to follow
+		// the cursor.
+		start, _ := strconv.Atoi(r.URL.Query().Get("cursor"))
+		end := min(start+2, len(f.trends))
+		page := map[string]any{"has_more_results": end < len(f.trends)}
+		if end < len(f.trends) {
+			page["next_cursor"] = strconv.Itoa(end)
+		}
+		writeJSON(w, 200, map[string]any{"trends": f.trends[start:end], "pagination": page})
+	})
 	api.HandleFunc("GET /v1/workspaces/{ws}/scoring-rules", func(w http.ResponseWriter, r *http.Request) {
 		f.recordAuth(r)
 		writeJSON(w, 200, map[string]any{"rules": []map[string]any{
@@ -851,4 +873,84 @@ func (f *fakeLayer) fileWithHash(sum string) *hashedFile {
 	}
 
 	return nil
+}
+
+func trend(id, title string, rank int) map[string]any {
+	return map[string]any{
+		"trend_id": id, "type": "top", "source": "tiktok", "title": title, "summary": title + " are everywhere.",
+		"rank": rank, "match_count": 0, "created_at": "2026-12-01T00:00:00Z",
+	}
+}
+
+func TestTrendsFeed(t *testing.T) {
+	f := newFake(t)
+	const forts = "8a1f0000-0000-0000-0000-000000000001"
+	f.trends = []map[string]any{
+		trend(forts, "Snow forts", 1),
+		trend("8a1f0000-0000-0000-0000-000000000002", "Ice slides", 2),
+		trend("8a1f0000-0000-0000-0000-000000000003", "Yeti dances", 3),
+		trend("8a1f0000-0000-0000-0000-000000000004", "Frozen lakes", 4),
+	}
+
+	root := project(t, f, "")
+	write(t, root, "project.yaml", strings.Replace(readFile(t, root, "project.yaml"), "routes:\n", "routes:\n  feeds:\n    \"layer://\": layer\n", 1))
+	write(t, root, "trends.yaml", `version: orc/v1
+kind: Feed
+name: trends
+source: layer://trends/top/tiktok?limit=3
+use: inspiration
+on_change: propose
+---
+version: orc/v1
+kind: Asset
+name: banner
+recipe: image.banner
+prompt: A festival banner
+from: [feed.trends#`+forts+`]
+`)
+
+	orc(t, "init", "--yes", root)
+	out := orc(t, "build", "--yes", root)
+	if !strings.Contains(out, "Build complete: 3 built") {
+		t.Fatalf("build output:\n%s", out)
+	}
+
+	lock := readFile(t, root, "orc.lock")
+	if !strings.Contains(lock, `"source": "layer://trends/top/tiktok?limit=3"`) || !strings.Contains(lock, "Yeti dances") || strings.Contains(lock, "Frozen lakes") || strings.Contains(lock, `"rank"`) {
+		t.Errorf("orc.lock does not pin the first 3 trends without their ranks:\n%s", lock)
+	}
+
+	f.mu.Lock()
+	queries := append([]string(nil), f.trendQueries...)
+	var banner map[string]any
+	for _, inf := range f.inferences {
+		if strings.HasPrefix(fmt.Sprint(inf["prompt"]), "A festival banner") {
+			banner = inf
+		}
+	}
+	f.mu.Unlock()
+
+	if len(queries) != 2 || !strings.Contains(queries[0], "source=tiktok") || !strings.Contains(queries[0], "type=top") || !strings.Contains(queries[1], "cursor=2") {
+		t.Errorf("trend queries = %q", queries)
+	}
+	if banner == nil || banner["prompt"] != "A festival banner. Snow forts: Snow forts are everywhere" {
+		t.Errorf("the banner's inference: %v", banner)
+	}
+
+	// The board reorders: the snapshot does not change, so nothing waits.
+	f.mu.Lock()
+	f.trends[0], f.trends[1] = f.trends[1], f.trends[0]
+	f.trends[0]["rank"], f.trends[1]["rank"] = 1, 2
+	f.mu.Unlock()
+	if out := orc(t, "plan", root); strings.Contains(out, "feed.trends") || !strings.Contains(out, "No changes") {
+		t.Errorf("plan after a reorder:\n%s", out)
+	}
+
+	// A new trend charts: the propose policy says so, and keeps the snapshot.
+	f.mu.Lock()
+	f.trends[2] = trend("8a1f0000-0000-0000-0000-000000000005", "Aurora skies", 3)
+	f.mu.Unlock()
+	if out := orc(t, "plan", root); !strings.Contains(out, "? feed.trends  a newer snapshot is waiting: run orc feed update trends") {
+		t.Errorf("plan after a new trend:\n%s", out)
+	}
 }
