@@ -38,6 +38,10 @@ type Input struct {
 	Prompt     string            `json:"prompt,omitempty"`
 	Text       string            `json:"text,omitempty"`
 
+	// Data is the value a feed input selects, as JSON: a date, a fact, or
+	// an item such as a Layer trend.
+	Data json.RawMessage `json:"data,omitempty"`
+
 	// Resource is what the plugin made of this input before, as orc
 	// recorded it: an entity's reference set.
 	Resource *Resource `json:"resource,omitempty"`
@@ -238,7 +242,37 @@ func prompt(req Request) string {
 		}
 	}
 
+	for _, in := range req.Inputs {
+		if in.Kind == "feed" {
+			if context := feedContext(in); context != "" {
+				parts = append(parts, context)
+			}
+		}
+	}
+
 	return strings.Join(parts, ". ")
+}
+
+// feedContext is what a feed value adds to the prompt: a string as it is,
+// or an item's title and summary, such as a Layer trend's. Other values,
+// like numbers and dates, are for the project's own logic, not the prompt.
+func feedContext(in Input) string {
+	if in.Text != "" {
+		return in.Text
+	}
+
+	var item struct {
+		Title   string `json:"title"`
+		Summary string `json:"summary"`
+	}
+	if json.Unmarshal(in.Data, &item) != nil || item.Title == "" {
+		return ""
+	}
+	if item.Summary == "" {
+		return item.Title
+	}
+
+	return item.Title + ": " + strings.TrimRight(item.Summary, ". ")
 }
 
 // referenceSets lists the reference sets of the entities a request uses.

@@ -27,6 +27,7 @@ import (
 
 	"github.com/layerai/orc-plugin-layer/internal/inference"
 	"github.com/layerai/orc-plugin-layer/internal/storage"
+	"github.com/layerai/orc-plugin-layer/internal/trends"
 )
 
 // Version is this plugin's version.
@@ -41,8 +42,9 @@ func init() {
 		Description: sdk.Description{
 			Name:     "layer",
 			Version:  Version,
-			Types:    []string{"provider", "judge", "backend"},
+			Types:    []string{"provider", "judge", "backend", "feed"},
 			Provider: &sdk.ProviderInfo{Recipes: []string{"image.*", "video.*", "audio.*", "3d.*"}},
+			Feed:     &sdk.FeedInfo{Schemes: []string{trends.Scheme}},
 			Permissions: sdk.Permissions{
 				Hosts: hosts,
 				Credentials: []sdk.Credential{{
@@ -55,6 +57,7 @@ func init() {
 		Provider: provider{},
 		Judge:    judge{},
 		Backend:  backend{},
+		Feed:     feed{},
 	})
 }
 

@@ -4,8 +4,8 @@ The [Layer](https://layer.ai) plugin for [ORC](https://github.com/layerai/orc), 
 for Creatives. It builds a project's assets with Layer: images, video, audio and 3D, on any model
 Layer offers, paid in Creative Units from your workspace.
 
-> Status: early. The plugin is a provider, a judge and a storage backend; the other plugin types
-> follow.
+> Status: early. The plugin is a provider, a judge, a storage backend and a feed of Layer's trends;
+> the other plugin types follow.
 
 ## Use it
 
@@ -84,6 +84,41 @@ assertion and entity are not sent to Layer yet. Layer scores images, video and 3
 none of those is refused. Scoring spends Creative Units; `orc test` says how many cases it will
 send and asks first. orc keeps each verdict and judges a case again only when the test, the
 output or the judge changes.
+
+## Trends as a feed
+
+With `routes.feeds: {"layer://": layer}`, a feed can follow the trends Layer tracks:
+
+```yaml
+version: orc/v1
+kind: Feed
+name: trends
+source: layer://trends/top/tiktok?limit=10
+use: inspiration
+on_change: propose
+---
+version: orc/v1
+kind: Asset
+name: banner
+recipe: image.banner
+prompt: A festival banner
+from: [feed.trends#8a1f2c3e-...]    # one trend, by its Layer ID
+```
+
+| Source | Trends |
+| --- | --- |
+| `layer://trends` | Creative trends, the patterns Layer distills from mobile game UA video ads |
+| `layer://trends/top` | Trends charting on any public board |
+| `layer://trends/top/<board>` | Trends charting on one board, such as `tiktok`, `youtube` or `google-trends` |
+
+Add `?search=winter` to narrow either kind by a full-text search, and `?limit=` for how many
+trends to keep: 25 by default, 100 at most.
+
+orc pins the trends in `orc.lock`, and the feed's `on_change` policy decides when a newer list
+replaces them. The snapshot keeps each trend's ID, type, board, title, summary, tags, genres and
+countries, sorted by ID. It leaves out ranks and match counts, so a board that only reorders its
+trends changes nothing. An asset built from one trend gets its title and summary in the prompt,
+and is rebuilt only when that trend changes.
 
 ## Keeping outputs and state in Layer
 

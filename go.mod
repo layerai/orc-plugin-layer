@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	github.com/google/uuid v1.6.0
 	github.com/layerai/layer-go v0.5.0
-	github.com/layerai/orc/sdk v0.6.0
+	github.com/layerai/orc/sdk v0.6.1-0.20261217124636-bcce14334e90
 	github.com/oapi-codegen/nullable v1.2.0
 )
 
@@ -40,7 +40,7 @@ require (
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
 	github.com/jackc/pgx/v5 v5.13.0 // indirect
 	github.com/jackc/puddle/v2 v2.2.3 // indirect
-	github.com/layerai/orc v0.6.0 // indirect
+	github.com/layerai/orc v0.6.1-0.20261217124636-bcce14334e90 // indirect
 	github.com/oapi-codegen/runtime v1.10.0 // indirect
 	github.com/spf13/cobra v1.10.2 // indirect
 	github.com/spf13/pflag v1.0.10 // indirect
