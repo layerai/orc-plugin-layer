@@ -57,6 +57,9 @@ type fakeLayer struct {
 	// trendQueries are the queries it got.
 	trends       []map[string]any
 	trendQueries []string
+
+	// priorRuns are inferences made before the test, outside orc.
+	priorRuns map[string]bool
 }
 
 type hashedFile struct {
@@ -285,7 +288,6 @@ func newFake(t *testing.T) *fakeLayer {
 		for _, ref := range refs {
 			ref := ref.(map[string]any)
 			if set := f.setHolding(ref["namespace"].(string), ref["key"].(string)); set != nil {
-				w.Header().Set("Content-Type", "application/problem+json")
 				w.WriteHeader(http.StatusConflict)
 				_ = json.NewEncoder(w).Encode(map[string]any{"status": 409, "error_code": "EXTERNAL_REF_TAKEN", "detail": "taken", "existing_id": set["id"]})
 				return
@@ -324,6 +326,13 @@ func newFake(t *testing.T) *fakeLayer {
 		id := r.PathValue("id")
 
 		f.mu.Lock()
+		var n int
+		_, _ = fmt.Sscanf(id, "33333333-3333-3333-3333-%012d", &n)
+		if !f.priorRuns[id] && (n < 1 || n > len(f.inferences)) {
+			f.mu.Unlock()
+			writeJSON(w, 404, map[string]any{"status": 404, "title": "Not Found", "error_code": "INFERENCE_NOT_FOUND"})
+			return
+		}
 		f.polls[id]++
 		polls := f.polls[id]
 		f.mu.Unlock()
@@ -505,7 +514,7 @@ name: layer-e2e
 plugins:
   layer: { path: layer.wasm, config: { workspace: %q, base_url: %q%s } }
 routes:
-  build:
+  generate:
     "image.*": layer
 locales: [en]
 `, workspace, f.api.URL, extraConfig))
@@ -757,7 +766,7 @@ assert: the yeti has exactly two horns
 
 const layerProject = "66666666-6666-6666-6666-666666666666"
 
-// TestOutputsAndStateLiveInLayer stores outputs with the plugin's backend,
+// TestOutputsAndStateLiveInLayer stores outputs with the plugin as storage,
 // in a Layer project, and the state with orc's http store in the same
 // project's ORC states: a machine with an empty .orc builds on what is there.
 func TestOutputsAndStateLiveInLayer(t *testing.T) {
@@ -767,7 +776,7 @@ func TestOutputsAndStateLiveInLayer(t *testing.T) {
 
 	stateURL := fmt.Sprintf("%s/v2/workspaces/%s/projects/%s/orc-states/main", f.api.URL, workspace, layerProject)
 	write(t, root, "project.yaml", strings.Replace(readFile(t, root, "project.yaml"), "plugins:\n",
-		fmt.Sprintf("backend: layer\nstate: { type: http, address: %q }\nplugins:\n", stateURL), 1))
+		fmt.Sprintf("storage: layer\nstate: { type: http, address: %q }\nplugins:\n", stateURL), 1))
 	write(t, root, "deliverables.yaml", `version: orc/v1
 kind: Deliverable
 name: poster
@@ -952,5 +961,102 @@ from: [feed.trends#`+forts+`]
 	f.mu.Unlock()
 	if out := orc(t, "plan", root); !strings.Contains(out, "? feed.trends  a newer snapshot is waiting: run orc feed update trends") {
 		t.Errorf("plan after a new trend:\n%s", out)
+	}
+}
+
+// TestImportFromLayer adopts work made in Layer before the project used orc:
+// the key art from an inference that is still running, which orc then polls,
+// and the variant from a file. Nothing is generated, estimated or uploaded,
+// and the file's ID goes to the state under its hash.
+func TestImportFromLayer(t *testing.T) {
+	f := newFake(t)
+	root := project(t, f, "")
+
+	const keyArtRun = "33333333-3333-3333-3333-999999999999"
+	const variantFile = "22222222-2222-2222-2222-999999999999"
+	f.priorRuns = map[string]bool{keyArtRun: true}
+	sum := sha256.Sum256(pixelPNG)
+	f.files[variantFile] = &hashedFile{sha256: hex.EncodeToString(sum[:]), contentType: "image/png", body: pixelPNG, ready: true}
+
+	write(t, root, "imports.yaml", fmt.Sprintf(`version: orc/v1
+kind: Import
+name: key_art
+to: asset.key_art
+id: %s
+---
+version: orc/v1
+kind: Import
+name: variant
+to: asset.variant
+id: %s
+`, keyArtRun, variantFile))
+
+	orc(t, "init", "--yes", root)
+	if out := orc(t, "plan", root); !strings.Contains(out, "2 to import") {
+		t.Fatalf("plan:\n%s", out)
+	}
+	out := orc(t, "build", "--yes", root)
+	for _, want := range []string{"imported asset.key_art (id " + keyArtRun + ")", "imported asset.variant (id " + variantFile + ")"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("build output lacks %q:\n%s", want, out)
+		}
+	}
+
+	f.mu.Lock()
+	if len(f.inferences) != 0 || f.estimates != 0 || len(f.uploads) != 0 {
+		t.Errorf("the import ran %d inferences, %d estimates and %d uploads; want none", len(f.inferences), f.estimates, len(f.uploads))
+	}
+	if f.polls[keyArtRun] < 2 {
+		t.Errorf("the running inference was read %d times; orc should poll it to completion", f.polls[keyArtRun])
+	}
+	f.mu.Unlock()
+
+	var st struct {
+		Nodes map[string]struct {
+			Outputs  []string `json:"outputs"`
+			Imported string   `json:"imported"`
+		} `json:"nodes"`
+		Resources map[string]map[string]struct {
+			ID string `json:"id"`
+		} `json:"resources"`
+	}
+	if err := json.Unmarshal([]byte(readFile(t, root, ".orc/state.json")), &st); err != nil {
+		t.Fatal(err)
+	}
+	if n := st.Nodes["asset.key_art"]; n.Imported != keyArtRun || len(n.Outputs) != 1 {
+		t.Errorf("key art in the state = %+v", n)
+	}
+	ref := "sha256:" + hex.EncodeToString(sum[:])
+	if n := st.Nodes["asset.variant"]; n.Imported != variantFile || len(n.Outputs) != 1 || n.Outputs[0] != ref {
+		t.Errorf("variant in the state = %+v, want output %s", n, ref)
+	}
+	if got := st.Resources[ref]["layer"].ID; got != variantFile {
+		t.Errorf("the state's Layer file for %s = %q, want %s", ref, got, variantFile)
+	}
+
+	if out := orc(t, "plan", root); !strings.Contains(out, "No changes. 2 outputs up to date.") {
+		t.Errorf("plan after the import:\n%s", out)
+	}
+}
+
+// TestImportOfTheWrongKindIsRefused refuses a video imported into an image
+// asset, naming both.
+func TestImportOfTheWrongKindIsRefused(t *testing.T) {
+	f := newFake(t)
+	root := project(t, f, "")
+
+	const clip = "22222222-2222-2222-2222-888888888888"
+	f.files[clip] = &hashedFile{contentType: "video/mp4", body: []byte("a clip"), ready: true}
+	write(t, root, "imports.yaml", "version: orc/v1\nkind: Import\nname: key_art\nto: asset.key_art\nid: "+clip+"\n")
+
+	orc(t, "init", "--yes", root)
+	cmd := exec.Command("go", "tool", "orc", "build", "--yes", root)
+	cmd.Dir = repoRoot()
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("the build imported a video into an image asset:\n%s", out)
+	}
+	if want := "asset.key_art makes image.key_art, but Layer file " + clip + " is video/mp4"; !strings.Contains(string(out), want) {
+		t.Errorf("build output lacks %q:\n%s", want, out)
 	}
 }

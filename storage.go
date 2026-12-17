@@ -15,17 +15,17 @@ import (
 	"github.com/layerai/orc-plugin-layer/internal/storage"
 )
 
-// backend stores a project's outputs as files in a Layer project, each one
+// projectStorage stores a project's outputs as files in a Layer project, each one
 // uploaded with its SHA-256, which Layer checks. orc moves the bytes: uploads
 // go to Google Cloud Storage through an upload session the plugin opens,
 // downloads come from Layer's media host. PutURL returns the new file's ID,
 // which orc keeps in its state and passes back with every file; Has and
 // GetURL read the files by those IDs. A file orc holds no ID for is one the
-// backend does not have, and orc uploads it.
-type backend struct{}
+// storage does not have, and orc uploads it.
+type projectStorage struct{}
 
-// backendClient reads the config a backend needs, config.project included.
-func backendClient() (*layer.Client, inference.Config, uuid.UUID, error) {
+// storageClient reads the config storage needs, config.project included.
+func storageClient() (*layer.Client, inference.Config, uuid.UUID, error) {
 	cfg, err := config()
 	if err != nil {
 		return nil, cfg, uuid.Nil, err
@@ -42,8 +42,8 @@ func backendClient() (*layer.Client, inference.Config, uuid.UUID, error) {
 	return c, cfg, *cfg.Project, nil
 }
 
-func (backend) Has(held []sdk.File) ([]sdk.File, error) {
-	c, cfg, project, err := backendClient()
+func (projectStorage) Has(held []sdk.File) ([]sdk.File, error) {
+	c, cfg, project, err := storageClient()
 	if err != nil {
 		return nil, err
 	}
@@ -72,8 +72,8 @@ func (backend) Has(held []sdk.File) ([]sdk.File, error) {
 	return files, nil
 }
 
-func (backend) PutURL(f sdk.File) (*sdk.Transfer, error) {
-	c, cfg, project, err := backendClient()
+func (projectStorage) PutURL(f sdk.File) (*sdk.Transfer, error) {
+	c, cfg, project, err := storageClient()
 	if err != nil {
 		return nil, err
 	}
@@ -92,8 +92,8 @@ func (backend) PutURL(f sdk.File) (*sdk.Transfer, error) {
 	return &sdk.Transfer{URL: upload.SessionURL, Method: "PUT", Headers: map[string]string{"Content-Type": mediaType}, ID: upload.FileID.String()}, nil
 }
 
-func (backend) GetURL(f sdk.File) (*sdk.Transfer, error) {
-	c, cfg, project, err := backendClient()
+func (projectStorage) GetURL(f sdk.File) (*sdk.Transfer, error) {
+	c, cfg, project, err := storageClient()
 	if err != nil {
 		return nil, err
 	}

@@ -1,4 +1,4 @@
-// Package inference turns an ORC provider request into a Layer inference
+// Package inference turns an ORC generator request into a Layer inference
 // request, and Layer's errors into the plugin protocol's. It is plain Go, so
 // it builds and tests natively; the WebAssembly glue lives in package main.
 package inference
@@ -17,7 +17,7 @@ import (
 
 // ---- ORC's request, as JSON ----
 
-// Request is the provider request orc sends, by its JSON fields.
+// Request is the generator request orc sends, by its JSON fields.
 type Request struct {
 	Node   string            `json:"node"`
 	Recipe string            `json:"recipe"`

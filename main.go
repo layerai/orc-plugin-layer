@@ -40,11 +40,11 @@ var hosts = append([]string{"*.layer.ai", "storage.googleapis.com"}, testHosts..
 func init() {
 	sdk.Register(sdk.Plugin{
 		Description: sdk.Description{
-			Name:     "layer",
-			Version:  Version,
-			Types:    []string{"provider", "judge", "backend", "feed"},
-			Provider: &sdk.ProviderInfo{Recipes: []string{"image.*", "video.*", "audio.*", "3d.*"}},
-			Feed:     &sdk.FeedInfo{Schemes: []string{trends.Scheme}},
+			Name:      "layer",
+			Version:   Version,
+			Types:     []string{"generator", "judge", "storage", "feed"},
+			Generator: &sdk.GeneratorInfo{Recipes: []string{"image.*", "video.*", "audio.*", "3d.*"}},
+			Feed:      &sdk.FeedInfo{Schemes: []string{trends.Scheme}},
 			Permissions: sdk.Permissions{
 				Hosts: hosts,
 				Credentials: []sdk.Credential{{
@@ -54,10 +54,10 @@ func init() {
 			},
 			Config: configSchema,
 		},
-		Provider: provider{},
-		Judge:    judge{},
-		Backend:  backend{},
-		Feed:     feed{},
+		Generator: generator{},
+		Judge:     judge{},
+		Storage:   projectStorage{},
+		Feed:      feed{},
 	})
 }
 
@@ -73,7 +73,7 @@ var configSchema = map[string]any{
 		"batch_size": map[string]any{"type": "integer", "description": "Outputs per asset, 1 by default"},
 		"session":    map[string]any{"type": "string", "description": "Session the runs appear under in the Layer app, orc by default"},
 		"rules":      map[string]any{"type": "object", "description": "Scoring rule ID or name per test (test.brand), for tests whose rule is not named like the test"},
-		"project":    map[string]any{"type": "string", "description": "A Layer project ID: the project that keeps the outputs when the project's backend is this plugin, and whose scoring rules judge tests as well as the workspace's"},
+		"project":    map[string]any{"type": "string", "description": "A Layer project ID: the project that keeps the outputs when the project stores them with this plugin, and whose scoring rules judge tests as well as the workspace's"},
 		"min_score":  map[string]any{"type": "integer", "description": "The score from 0 to 100 a case must reach when its rule sets no threshold"},
 		"max_creative_units": map[string]any{
 			"type":        "number",
@@ -140,11 +140,11 @@ func client(cfg inference.Config) (*layer.Client, error) {
 	)
 }
 
-// ---- Provider ----
+// ---- Generator ----
 
-type provider struct{}
+type generator struct{}
 
-func (provider) Submit(req sdk.Request) (*sdk.Submission, error) {
+func (generator) Submit(req sdk.Request) (*sdk.Submission, error) {
 	ctx := context.Background()
 
 	cfg, err := config()
@@ -184,7 +184,7 @@ func (provider) Submit(req sdk.Request) (*sdk.Submission, error) {
 	return &sdk.Submission{Job: run.InferenceId.String(), Resources: made.resources}, nil
 }
 
-func (provider) Poll(job string) (*sdk.Status, error) {
+func (generator) Poll(job string) (*sdk.Status, error) {
 	ctx := context.Background()
 
 	cfg, err := config()
@@ -231,7 +231,7 @@ func (provider) Poll(job string) (*sdk.Status, error) {
 	return sdk.Done(outputs...), nil
 }
 
-func (provider) Cancel(job string) error {
+func (generator) Cancel(job string) error {
 	cfg, err := config()
 	if err != nil {
 		return err
@@ -267,7 +267,7 @@ func (l *ledger) add(of, key string, id uuid.UUID) {
 }
 
 // uploader gives Layer a stored file and returns its file ID. A file orc
-// recorded a Layer file for, such as an output the backend stored or an input
+// recorded a Layer file for, such as an output the plugin stored or an input
 // uploaded before, is used as it is. Otherwise the SDK starts an upload that
 // names the file's hash, orc streams the content from its store, so it never
 // passes through the plugin, and the new file is reported to orc.
