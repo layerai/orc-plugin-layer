@@ -225,7 +225,7 @@ plugins:
 | The creative name | The export's `name`. Layer ends the ad's name with the export's code, `ff_poster_en_v2 [E-1a2b3c4d]`, and finds the ad by it when a step is retried, so Meta never gets a second ad |
 | The text | `primary_text` and `headline` become the ad's primary text and headline; a field Meta has no place for is left out, with a warning |
 | Waiting for it | `GET /channel-exports/{id}` until it is `published` or `failed` |
-| What orc keeps | The channel export's ID, and the ad's link in Ads Manager |
+| What orc keeps | The channel export's ID, the ad's link in Ads Manager, and the ad's name on Meta, so metrics that report it match the creative name orc issued |
 | A new version | A new export with `replaces_id`: Layer pauses the old ad once the new one is up |
 | Retiring an instance | `POST /channel-exports/{id}/retire`: Layer pauses the ad, and never deletes it |
 

@@ -256,10 +256,12 @@ func RetireKey(exportID string) string {
 // Outcome is where a channel export stands, as orc's publisher reports it.
 type Outcome struct {
 	// Done is true once the export is on the network; ExternalID and URL
-	// then say what it is.
+	// then say what it is, and Name is what the network calls it: the
+	// creative name with Layer's code at its end.
 	Done       bool
 	ExternalID string
 	URL        string
+	Name       string
 
 	// Err is why it will never be published.
 	Err error
@@ -274,7 +276,8 @@ func Status(out api.ChannelExportOutput) Outcome {
 		return Outcome{}
 	case api.PublishStatusPublished:
 		url, _ := out.Url.Get()
-		return Outcome{Done: true, ExternalID: id, URL: url}
+		name, _ := out.Name.Get()
+		return Outcome{Done: true, ExternalID: id, URL: url, Name: name}
 	case api.PublishStatusFailed:
 		reason, _ := out.Error.Get()
 		if reason == "" {
