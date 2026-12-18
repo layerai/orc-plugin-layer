@@ -417,7 +417,7 @@ func newFake(t *testing.T) *fakeLayer {
 		req := f.exports[i]
 		out := map[string]any{
 			"channel_export_id": exportID(i), "channel": req["channel"], "kind": "POST", "placement_key": req["placement_key"],
-			"account": req["account"], "file_ids": req["file_ids"], "copy_texts": map[string]any{}, "name": fmt.Sprintf("%v E-%08d", req["name"], i+1),
+			"account": req["account"], "file_ids": req["file_ids"], "copy_texts": map[string]any{}, "name": fmt.Sprintf("%v [E-%08d]", req["name"], i+1),
 			"code": fmt.Sprintf("E-%08d", i+1), "replaces_id": req["replaces_id"], "status": status, "created_at": "2026-12-17T00:00:00Z",
 		}
 		if status == "published" {

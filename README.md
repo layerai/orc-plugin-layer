@@ -222,7 +222,7 @@ plugins:
 | ORC | Layer |
 | --- | --- |
 | Publishing an instance | `POST /v2/workspaces/{workspace}/channel-exports` on `meta_ads`, placement `meta_ads:generic`: Meta runs the ad wherever its ad set does. Its files go first, unless Layer holds them already (with `storage: layer`) |
-| The creative name | The export's `name`. Layer ends the ad's name with the export's code, like `E-1a2b3c4d` |
+| The creative name | The export's `name`. Layer ends the ad's name with the export's code, `ff_poster_en_v2 [E-1a2b3c4d]`, and finds the ad by it when a step is retried, so Meta never gets a second ad |
 | The text | `primary_text` and `headline` become the ad's primary text and headline; a field Meta has no place for is left out, with a warning |
 | Waiting for it | `GET /channel-exports/{id}` until it is `published` or `failed` |
 | What orc keeps | The channel export's ID, and the ad's link in Ads Manager |
