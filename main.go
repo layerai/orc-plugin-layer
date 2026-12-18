@@ -26,6 +26,7 @@ import (
 	"github.com/layerai/orc/sdk"
 
 	"github.com/layerai/orc-plugin-layer/internal/inference"
+	"github.com/layerai/orc-plugin-layer/internal/publishing"
 	"github.com/layerai/orc-plugin-layer/internal/storage"
 	"github.com/layerai/orc-plugin-layer/internal/trends"
 )
@@ -42,9 +43,10 @@ func init() {
 		Description: sdk.Description{
 			Name:      "layer",
 			Version:   Version,
-			Types:     []string{"generator", "judge", "storage", "feed"},
+			Types:     []string{"generator", "judge", "storage", "feed", "publisher"},
 			Generator: &sdk.GeneratorInfo{Recipes: []string{"image.*", "video.*", "audio.*", "3d.*"}},
 			Feed:      &sdk.FeedInfo{Schemes: []string{trends.Scheme}},
+			Publisher: &sdk.PublisherInfo{Targets: publishing.Targets},
 			Permissions: sdk.Permissions{
 				Hosts: hosts,
 				Credentials: []sdk.Credential{{
@@ -58,6 +60,7 @@ func init() {
 		Judge:     judge{},
 		Storage:   projectStorage{},
 		Feed:      feed{},
+		Publisher: publisher{},
 	})
 }
 
@@ -74,7 +77,13 @@ var configSchema = map[string]any{
 		"session":    map[string]any{"type": "string", "description": "Session the runs appear under in the Layer app, orc by default"},
 		"rules":      map[string]any{"type": "object", "description": "Scoring rule ID or name per test (test.brand), for tests whose rule is not named like the test"},
 		"project":    map[string]any{"type": "string", "description": "A Layer project ID: the project that keeps the outputs when the project stores them with this plugin, and whose scoring rules judge tests as well as the workspace's"},
-		"min_score":  map[string]any{"type": "integer", "description": "The score from 0 to 100 a case must reach when its rule sets no threshold"},
+		"publish": map[string]any{
+			"type": "object",
+			"description": "Where deliverables are published, by target pattern (meta.reels, meta.*): " +
+				"{account: {ad_account_id: act_<id>, ad_set_id: <id>}, options: {page_id: <id>}, link: <URL>}. " +
+				"Each one becomes a paused Meta ad in the ad set, for its owners to turn on",
+		},
+		"min_score": map[string]any{"type": "integer", "description": "The score from 0 to 100 a case must reach when its rule sets no threshold"},
 		"max_creative_units": map[string]any{
 			"type":        "number",
 			"description": fmt.Sprintf("The most one run may cost in Creative Units, by Layer's estimate; %g by default", inference.DefaultMaxCreativeUnits),
