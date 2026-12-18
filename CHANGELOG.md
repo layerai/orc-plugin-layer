@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.3.0](https://github.com/layerai/orc-plugin-layer/compare/v0.2.0...v0.3.0) (2026-12-18)
+
+
+### ⚠ BREAKING CHANGES
+
+* rename to generator and storage, and import Layer inferences and files ([#20](https://github.com/layerai/orc-plugin-layer/issues/20))
+
+### Features
+
+* publish to Meta ads through Layer channel exports ([#21](https://github.com/layerai/orc-plugin-layer/issues/21)) ([5f78a37](https://github.com/layerai/orc-plugin-layer/commit/5f78a37ea0010bd319854d507d881f46d02d0baa))
+* rename to generator and storage, and import Layer inferences and files ([#20](https://github.com/layerai/orc-plugin-layer/issues/20)) ([587d626](https://github.com/layerai/orc-plugin-layer/commit/587d62637e4c22e1dc96b89ff8db23dbd1e4ae21))
+* resolve layer://trends feeds, and prompt with feed values ([#18](https://github.com/layerai/orc-plugin-layer/issues/18)) ([98bd2b9](https://github.com/layerai/orc-plugin-layer/commit/98bd2b91c903f904e4be928bcbf6c5775e2b59c7))
+
 ## [0.2.0](https://github.com/layerai/orc-plugin-layer/compare/v0.1.1...v0.2.0) (2026-12-16)
 
 
