@@ -181,7 +181,8 @@ func TestStatus(t *testing.T) {
 
 	published := out(api.PublishStatusPublished)
 	published.Url = nullable.NewNullableWithValue("https://adsmanager.facebook.com/x")
-	if o := Status(published); !o.Done || o.ExternalID != id.String() || o.URL == "" {
+	published.Name = nullable.NewNullableWithValue("ff_poster_en_v1 [E-1a2b3c4d]")
+	if o := Status(published); !o.Done || o.ExternalID != id.String() || o.URL == "" || o.Name != "ff_poster_en_v1 [E-1a2b3c4d]" {
 		t.Errorf("published = %+v", o)
 	}
 

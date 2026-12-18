@@ -1219,7 +1219,12 @@ text:
 		Published map[string]struct {
 			ExternalID string `json:"external_id"`
 			URL        string `json:"url"`
+			Name       string `json:"name"`
 		} `json:"published"`
+		Names map[string]struct {
+			Name string `json:"name"`
+			Of   string `json:"of"`
+		} `json:"names"`
 	}
 	if err := json.Unmarshal([]byte(readFile(t, root, ".orc/state.json")), &st); err != nil {
 		t.Fatal(err)
@@ -1230,6 +1235,17 @@ text:
 	for id, p := range st.Published {
 		if p.ExternalID != exportID(0) || !strings.Contains(p.URL, "adsmanager") {
 			t.Errorf("the state's publication of %s = %+v, want export %s", id, p, exportID(0))
+		}
+
+		// The ad's name on Meta, with Layer's code, stands for the issued
+		// name, so metrics under either match this version.
+		shown := p.Name + " [E-00000001]"
+		found := false
+		for _, n := range st.Names {
+			found = found || (n.Name == shown && n.Of == p.Name)
+		}
+		if !found {
+			t.Errorf("the state's names = %+v, want %q as an alias of %q", st.Names, shown, p.Name)
 		}
 	}
 
