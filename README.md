@@ -4,8 +4,8 @@ The [Layer](https://layer.ai) plugin for [ORC](https://github.com/layerai/orc), 
 for Creatives. It builds a project's assets with Layer: images, video, audio and 3D, on any model
 Layer offers, paid in Creative Units from your workspace.
 
-> Status: early. The plugin is a generator, a judge, storage and a feed of Layer's trends; the
-> other plugin types follow.
+> Status: early. The plugin is a generator, a judge, storage, a feed of Layer's trends and a
+> publisher to Meta ads; the other plugin types follow.
 
 ## Use it
 
@@ -193,6 +193,45 @@ any other file, such as a placeholder's JSON or a PDF, as uploaded, up to 100 MB
 Files on Layer's media host are reachable by anyone who has their URL, whether or not the project
 is members-only. Only project members can read a file's details by its ID or read the state.
 
+## Publishing to Meta ads
+
+`orc publish` ships `meta.*` deliverables as Layer channel exports to an ad account Layer is
+connected to (connect Meta in the Layer app under Customize, Connectors first). Each deliverable
+instance becomes an ad in the ad set its target is configured for, made paused for its owners to
+turn on in Ads Manager.
+
+```yaml
+# project.yaml
+routes:
+  publish:
+    "meta.*": layer
+plugins:
+  layer:
+    source: layerai/orc-plugin-layer
+    config:
+      workspace: 7c1f...
+      publish:
+        "meta.*":
+          account: { ad_account_id: act_1234567890, ad_set_id: "120210000000000" }
+          options: { page_id: "1029384756" }      # for an ad set that promotes no Page
+          link: https://play.google.com/store/apps/details?id=com.example.game
+        "meta.reels":                              # a target of its own goes in another ad set
+          account: { ad_account_id: act_1234567890, ad_set_id: "120210000000001" }
+```
+
+| ORC | Layer |
+| --- | --- |
+| Publishing an instance | `POST /v2/workspaces/{workspace}/channel-exports` on `meta_ads`, placement `meta_ads:generic`: Meta runs the ad wherever its ad set does. Its files go first, unless Layer holds them already (with `storage: layer`) |
+| The creative name | The export's `name`. Layer ends the ad's name with the export's code, like `E-1a2b3c4d` |
+| The text | `primary_text` and `headline` become the ad's primary text and headline; a field Meta has no place for is left out, with a warning |
+| Waiting for it | `GET /channel-exports/{id}` until it is `published` or `failed` |
+| What orc keeps | The channel export's ID, and the ad's link in Ads Manager |
+| A new version | A new export with `replaces_id`: Layer pauses the old ad once the new one is up |
+| Retiring an instance | `POST /channel-exports/{id}/retire`: Layer pauses the ad, and never deletes it |
+
+Publishing sends an idempotency key per instance and version, so a retried publish never makes a
+second ad.
+
 ## Config
 
 | Key | Meaning |
@@ -205,6 +244,7 @@ is members-only. Only project members can read a file's details by its ID or rea
 | `rules` | Scoring rule per test, `{ test.brand: <rule ID or name> }`, for tests whose rule is not named like the test |
 | `project` | A Layer project ID: the project that keeps the outputs with `storage: layer` (required then), and whose scoring rules judge tests as well as the workspace's |
 | `min_score` | The score from 0 to 100 a case must reach when its rule sets no threshold |
+| `publish` | Where `orc publish` sends deliverables, by target pattern (`meta.reels`, `meta.*`, `*`): `{ account, options, link }`, following Layer's channel schema. See [Publishing to Meta ads](#publishing-to-meta-ads) |
 | `base_url` | Another Layer stack's API |
 
 ## How it is built

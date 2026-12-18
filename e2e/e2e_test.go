@@ -60,6 +60,11 @@ type fakeLayer struct {
 
 	// priorRuns are inferences made before the test, outside orc.
 	priorRuns map[string]bool
+
+	// exports are the channel exports asked for, in order, each with its
+	// idempotency key; retired are the IDs of those taken down.
+	exports []map[string]any
+	retired []string
 }
 
 type hashedFile struct {
@@ -406,12 +411,86 @@ func newFake(t *testing.T) *fakeLayer {
 		writeJSON(w, 200, run)
 	})
 
+	// Channel exports: pending until polled twice, then published. A retry
+	// with the same idempotency key gets the first export back.
+	exportOutput := func(i int, status string) map[string]any {
+		req := f.exports[i]
+		out := map[string]any{
+			"channel_export_id": exportID(i), "channel": req["channel"], "kind": "POST", "placement_key": req["placement_key"],
+			"account": req["account"], "file_ids": req["file_ids"], "copy_texts": map[string]any{}, "name": fmt.Sprintf("%v E-%08d", req["name"], i+1),
+			"code": fmt.Sprintf("E-%08d", i+1), "replaces_id": req["replaces_id"], "status": status, "created_at": "2026-12-17T00:00:00Z",
+		}
+		if status == "published" {
+			out["external_id"], out["url"] = fmt.Sprintf("12021000000%04d", i+1), fmt.Sprintf("https://adsmanager.facebook.com/adsmanager/manage/ads?selected_ad_ids=12021000000%04d", i+1)
+		}
+		return out
+	}
+	api.HandleFunc("POST /v2/workspaces/{ws}/channel-exports", func(w http.ResponseWriter, r *http.Request) {
+		f.recordAuth(r)
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		req["idempotency_key"] = r.Header.Get("Idempotency-Key")
+
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for i, old := range f.exports {
+			if old["idempotency_key"] == req["idempotency_key"] {
+				writeJSON(w, 202, exportOutput(i, "pending"))
+				return
+			}
+		}
+		f.exports = append(f.exports, req)
+		writeJSON(w, 202, exportOutput(len(f.exports)-1, "pending"))
+	})
+	api.HandleFunc("GET /v2/workspaces/{ws}/channel-exports/{id}", func(w http.ResponseWriter, r *http.Request) {
+		f.recordAuth(r)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		i := exportIndex(r.PathValue("id"))
+		if i < 0 || i >= len(f.exports) {
+			writeJSON(w, 404, map[string]any{"status": 404, "error_code": "CHANNEL_EXPORT_NOT_FOUND", "detail": "no such export"})
+			return
+		}
+		f.polls[r.PathValue("id")]++
+		status := "pending"
+		if f.polls[r.PathValue("id")] >= 2 {
+			status = "published"
+		}
+		writeJSON(w, 200, exportOutput(i, status))
+	})
+	api.HandleFunc("POST /v2/workspaces/{ws}/channel-exports/{id}/retire", func(w http.ResponseWriter, r *http.Request) {
+		f.recordAuth(r)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		i := exportIndex(r.PathValue("id"))
+		if i < 0 || i >= len(f.exports) {
+			writeJSON(w, 404, map[string]any{"status": 404, "error_code": "CHANNEL_EXPORT_NOT_FOUND", "detail": "no such export"})
+			return
+		}
+		f.retired = append(f.retired, r.PathValue("id"))
+		writeJSON(w, 202, exportOutput(i, "retiring"))
+	})
+
 	f.api = httptest.NewServer(api)
 	f.storage = httptest.NewServer(storage)
 	t.Cleanup(f.api.Close)
 	t.Cleanup(f.storage.Close)
 
 	return f
+}
+
+// exportID is the ID of the fake's i-th channel export, and exportIndex the
+// reverse, -1 for an ID that is not one.
+func exportID(i int) string {
+	return fmt.Sprintf("66666666-6666-6666-6666-%012d", i+1)
+}
+
+func exportIndex(id string) int {
+	var n int
+	if _, err := fmt.Sscanf(id, "66666666-6666-6666-6666-%012d", &n); err != nil {
+		return -1
+	}
+	return n - 1
 }
 
 // setHolding returns the set holding an external ref; f.mu must be held.
@@ -1058,5 +1137,165 @@ func TestImportOfTheWrongKindIsRefused(t *testing.T) {
 	}
 	if want := "asset.key_art makes image.key_art, but Layer file " + clip + " is video/mp4"; !strings.Contains(string(out), want) {
 		t.Errorf("build output lacks %q:\n%s", want, out)
+	}
+}
+
+func TestPublishToMetaAds(t *testing.T) {
+	f := newFake(t)
+	root := project(t, f, `, publish: { "meta.*": { account: { ad_account_id: act_1, ad_set_id: "2" }, options: { page_id: "3" }, link: "https://example.com/game" } }`)
+	write(t, root, "project.yaml", strings.Replace(readFile(t, root, "project.yaml"), "  generate:\n", "  publish:\n    \"meta.*\": layer\n  generate:\n", 1))
+	write(t, root, "copy.yaml", `version: orc/v1
+kind: Copy
+name: tagline
+text: { en: Save the festival }
+`)
+	deliverable := `version: orc/v1
+kind: Deliverable
+name: poster
+from: asset.key_art
+target: meta.feed
+matrix: { locale: project.locales }
+text: { primary_text: copy.tagline }
+`
+	write(t, root, "deliverables.yaml", deliverable)
+	write(t, root, "targets.yaml", `version: orc-targets/v1
+id: meta.feed
+network: meta
+placement: Feed
+media: [image]
+text:
+  primary_text: { truncates: 125 }
+`)
+
+	orc(t, "init", "--yes", root)
+	orc(t, "build", "--yes", root)
+	if out := orc(t, "publish", "--yes", root); !strings.Contains(out, "Publish complete: 1 published, 0 updated, 0 retired.") {
+		t.Fatalf("first publish:\n%s", out)
+	}
+
+	f.mu.Lock()
+	if len(f.exports) != 1 {
+		f.mu.Unlock()
+		t.Fatalf("channel exports = %+v", f.exports)
+	}
+	first := f.exports[0]
+	f.mu.Unlock()
+
+	// A paused Meta ad in the configured ad set, under orc's creative name,
+	// showing the poster's file in Layer.
+	want := map[string]any{"channel": "meta_ads", "placement_key": "meta_ads:generic", "is_published": false, "link": "https://example.com/game"}
+	for k, v := range want {
+		if first[k] != v {
+			t.Errorf("export %s = %v, want %v", k, first[k], v)
+		}
+	}
+	if a := first["account"].(map[string]any); a["ad_account_id"] != "act_1" || a["ad_set_id"] != "2" {
+		t.Errorf("export account = %v", a)
+	}
+	if o := first["options"].(map[string]any); o["page_id"] != "3" {
+		t.Errorf("export options = %v", o)
+	}
+	if c := first["copy_texts"].(map[string]any); c["primary_text"] != "Save the festival" {
+		t.Errorf("export copy = %v", c)
+	}
+	if name, _ := first["name"].(string); !strings.HasPrefix(name, "poster") || !strings.HasSuffix(name, "v1") {
+		t.Errorf("export name = %q, want the creative name", name)
+	}
+	if key, _ := first["idempotency_key"].(string); !strings.HasPrefix(key, "orc-publish-") {
+		t.Errorf("idempotency key = %q", key)
+	}
+	if _, ok := first["replaces_id"]; ok {
+		t.Errorf("a first version replaces %v", first["replaces_id"])
+	}
+	f.mu.Lock()
+	ids, _ := first["file_ids"].([]any)
+	if len(ids) != 1 || f.files[fmt.Sprint(ids[0])] == nil || !f.files[fmt.Sprint(ids[0])].ready {
+		t.Errorf("export file_ids = %v, want the poster uploaded to Layer", ids)
+	}
+	f.mu.Unlock()
+
+	// orc keeps the channel export as the publication.
+	var st struct {
+		Published map[string]struct {
+			ExternalID string `json:"external_id"`
+			URL        string `json:"url"`
+		} `json:"published"`
+	}
+	if err := json.Unmarshal([]byte(readFile(t, root, ".orc/state.json")), &st); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Published) != 1 {
+		t.Fatalf("the state's publications = %+v", st.Published)
+	}
+	for id, p := range st.Published {
+		if p.ExternalID != exportID(0) || !strings.Contains(p.URL, "adsmanager") {
+			t.Errorf("the state's publication of %s = %+v, want export %s", id, p, exportID(0))
+		}
+	}
+
+	// Nothing changed: nothing is published again.
+	if out := orc(t, "publish", "--yes", root); !strings.Contains(out, "0 to publish, 0 to update, 0 to retire, 0 not ready, 1 up to date.") {
+		t.Errorf("publish with nothing changed:\n%s", out)
+	}
+
+	// A new version replaces the first: Layer takes the old ad down once the
+	// new one is up.
+	write(t, root, "assets.yaml", strings.Replace(readFile(t, root, "assets.yaml"), "the yeti at the festival gate", "the yeti at the winter gate", 1))
+	orc(t, "build", "--yes", root)
+	if out := orc(t, "publish", "--yes", root); !strings.Contains(out, "Publish complete: 0 published, 1 updated, 0 retired.") {
+		t.Fatalf("publishing a new version:\n%s", out)
+	}
+	f.mu.Lock()
+	if len(f.exports) != 2 || f.exports[1]["replaces_id"] != exportID(0) {
+		t.Errorf("the new version's export = %+v, want it to replace %s", f.exports[len(f.exports)-1], exportID(0))
+	}
+	if name, _ := f.exports[1]["name"].(string); !strings.HasSuffix(name, "v2") {
+		t.Errorf("the new version's name = %q", name)
+	}
+	f.mu.Unlock()
+
+	// A deliverable that leaves the project is retired: Layer pauses its ad.
+	write(t, root, "deliverables.yaml", "")
+	if out := orc(t, "publish", "--yes", root); !strings.Contains(out, "1 retired") {
+		t.Fatalf("publishing without the poster:\n%s", out)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.retired) != 1 || f.retired[0] != exportID(1) {
+		t.Errorf("retired = %v, want the current version %s", f.retired, exportID(1))
+	}
+}
+
+func TestPublishWithoutADestinationIsRefused(t *testing.T) {
+	f := newFake(t)
+	root := project(t, f, "")
+	write(t, root, "project.yaml", strings.Replace(readFile(t, root, "project.yaml"), "  generate:\n", "  publish:\n    \"meta.*\": layer\n  generate:\n", 1))
+	write(t, root, "deliverables.yaml", `version: orc/v1
+kind: Deliverable
+name: poster
+from: asset.key_art
+target: meta.feed
+`)
+	write(t, root, "targets.yaml", `version: orc-targets/v1
+id: meta.feed
+network: meta
+placement: Feed
+media: [image]
+`)
+
+	orc(t, "init", "--yes", root)
+	orc(t, "build", "--yes", root)
+
+	cmd := exec.Command("go", "tool", "orc", "publish", "--yes", root)
+	cmd.Dir = repoRoot()
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), `config.publish has no destination for meta.feed`) {
+		t.Errorf("publish with no destination: err = %v\n%s", err, out)
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.exports) != 0 {
+		t.Errorf("exports = %+v, want none", f.exports)
 	}
 }
