@@ -3,8 +3,9 @@
 // target is configured for, under orc's creative name. Layer puts it on the
 // network in the background; the export's status says when it is there.
 //
-// Only Meta ads are supported: a meta.* deliverable becomes a paused ad in the
-// configured ad set, for its owners to turn on in Ads Manager.
+// A meta.* deliverable becomes a paused ad in the configured ad set, for its
+// owners to turn on in Ads Manager; a google_ads.* one a paused Demand Gen ad
+// in the configured ad group, for its owners to turn on in Google Ads.
 package publishing
 
 import (
@@ -22,19 +23,22 @@ import (
 )
 
 // Targets are the orc target patterns the plugin publishes to.
-var Targets = []string{"meta.*"}
+var Targets = []string{"meta.*", "google_ads.*"}
 
 // network is what the plugin knows of an orc network: the Layer channel it
-// publishes to, and the placement an export goes on there.
+// publishes to, and the placement an export goes on there (a Google ad's is
+// its kind's, set by googleAd).
 type network struct {
 	channel   api.Channel
 	placement string
+	name      string
 }
 
 // networks are the orc networks the plugin publishes to. Meta sets where an ad
 // runs on its ad set, so every Meta ad goes on Layer's one generic placement.
 var networks = map[string]network{
-	"meta": {channel: api.ChannelMetaAds, placement: "meta_ads:generic"},
+	"meta":       {channel: api.ChannelMetaAds, placement: "meta_ads:generic", name: "Meta ads"},
+	"google_ads": {channel: api.ChannelGoogleAds, name: "Google Ads"},
 }
 
 // copyFields maps orc's text fields to Layer's copy fields.
@@ -47,12 +51,15 @@ var copyFields = map[string]string{
 
 // Destination is where a target's deliverables go, as config.publish sets
 // it: the account, following the channel's account schema (a Meta ad set is
-// {ad_account_id: act_<id>, ad_set_id}), the channel's options (a Meta ad's
-// page_id), and the link an ad leads to.
+// {ad_account_id: act_<id>, ad_set_id}; a Google Ads ad group
+// {customer_id, campaign_id, ad_group_id}), the channel's options (a Meta
+// ad's page_id; a Google ad's demand_gen_ad defaults), the link an ad leads
+// to, and, on Google Ads, the Layer file IDs of the logos each ad shows.
 type Destination struct {
 	Account map[string]any `json:"account"`
 	Options map[string]any `json:"options,omitempty"`
 	Link    string         `json:"link,omitempty"`
+	Logos   []string       `json:"logos,omitempty"`
 }
 
 // Config maps target patterns (meta.reels, meta.*, *) to destinations.
@@ -68,7 +75,7 @@ func ParseConfig(raw string) (Config, error) {
 	dec := json.NewDecoder(strings.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&c); err != nil {
-		return nil, fmt.Errorf("config.publish must map target patterns to {account, options, link}: %w", err)
+		return nil, fmt.Errorf("config.publish must map target patterns to {account, options, link, logos}: %w", err)
 	}
 
 	for pattern, d := range c {
@@ -76,7 +83,7 @@ func ParseConfig(raw string) (Config, error) {
 			return nil, fmt.Errorf("config.publish[%q] must be a target (meta.reels), a network (meta.*) or *", pattern)
 		}
 		if len(d.Account) == 0 {
-			return nil, fmt.Errorf("config.publish[%q] names no account: set account, such as {ad_account_id: act_<id>, ad_set_id: <id>} for Meta", pattern)
+			return nil, fmt.Errorf("config.publish[%q] names no account: set account, such as {ad_account_id: act_<id>, ad_set_id: <id>} for Meta, or {customer_id, campaign_id, ad_group_id} for Google Ads", pattern)
 		}
 	}
 
@@ -117,10 +124,12 @@ type Request struct {
 	Previous    *Published        `json:"previous"`
 }
 
-// Target is the deliverable's target.
+// Target is the deliverable's target, and the aspect ratios its spec sets,
+// which give a Google ad's images their slots.
 type Target struct {
-	ID      string `json:"id"`
-	Network string `json:"network"`
+	ID           string   `json:"id"`
+	Network      string   `json:"network"`
+	AspectRatios []string `json:"aspect_ratios"`
 }
 
 // File is one built file; ID is its Layer file ID, when orc holds one.
@@ -166,23 +175,31 @@ func Body(r Request, d Destination, fileIDs []uuid.UUID) (api.PublishBody, []str
 	n := networks[r.Network()]
 
 	body := api.PublishBody{
-		Channel:      n.channel,
-		Account:      d.Account,
-		PlacementKey: nullable.NewNullableWithValue(n.placement),
-		FileIds:      fileIDs,
-		Name:         nullable.NewNullableWithValue(r.Creative),
-		IsPublished:  ptr(false),
-	}
-	if len(d.Options) > 0 {
-		body.Options = &d.Options
+		Channel:     n.channel,
+		Account:     d.Account,
+		FileIds:     fileIDs,
+		Name:        nullable.NewNullableWithValue(r.Creative),
+		IsPublished: ptr(false),
 	}
 	if d.Link != "" {
 		body.Link = nullable.NewNullableWithValue(d.Link)
 	}
 
-	copyTexts, skipped := Copy(r.Text)
-	if copyTexts != nil {
-		body.CopyTexts = copyTexts
+	var skipped []string
+	if n.channel == api.ChannelGoogleAds {
+		var err error
+		if skipped, err = googleAd(r, d, fileIDs, &body); err != nil {
+			return body, nil, err
+		}
+	} else {
+		body.PlacementKey = nullable.NewNullableWithValue(n.placement)
+		if len(d.Options) > 0 {
+			body.Options = &d.Options
+		}
+		var copyTexts *api.CopyBody
+		if copyTexts, skipped = Copy(r.Text); copyTexts != nil {
+			body.CopyTexts = copyTexts
+		}
 	}
 
 	if r.Previous != nil && r.Previous.ExternalID != "" {
@@ -236,6 +253,11 @@ func Copy(text map[string]string) (*api.CopyBody, []string) {
 	}
 
 	return &body, skipped
+}
+
+// NetworkName is how a request's network is named to a person, like Meta ads.
+func (r Request) NetworkName() string {
+	return networks[r.Network()].name
 }
 
 // IdempotencyKey names one publication of one version, so a retried publish
