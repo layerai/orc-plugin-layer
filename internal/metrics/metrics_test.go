@@ -54,8 +54,14 @@ func TestSpansStopAtTodayInTheLatestTimeZoneAndAtLayersHistory(t *testing.T) {
 func result(t *testing.T, name string, day string, values string) api.ChannelExportDayOutput {
 	t.Helper()
 
+	// The code is the one the name ends with, as Layer answers it.
+	code := "E-ffffffff"
+	if c := codeSuffix.FindStringSubmatch(name); c != nil {
+		code = c[1]
+	}
+
 	var r api.ChannelExportDayOutput
-	raw := `{"channel_export_id": "` + uuid.NewString() + `", "code": "E-1a2b3c4d", "name": "` + name +
+	raw := `{"channel_export_id": "` + uuid.NewString() + `", "code": "` + code + `", "name": "` + name +
 		`", "external_id": "120210001", "day": "` + day + `", "currency": "USD", "values": ` + values + `}`
 	if err := json.Unmarshal([]byte(raw), &r); err != nil {
 		t.Fatal(err)
@@ -103,5 +109,28 @@ func TestRowsMatchTheNamesOrcAskedAboutWithOrWithoutLayersCode(t *testing.T) {
 	}
 	if !reflect.DeepEqual(skipped, []string{"frequency"}) {
 		t.Errorf("skipped = %v, want the metric that cannot be summed", skipped)
+	}
+}
+
+func TestRowsMatchTheCodeOfAnAliasWhateverTheResultIsNamed(t *testing.T) {
+	renamed := result(t, "Cozy winter", "2026-12-03", `{"spend": 2.5}`)
+	renamed.Code = "E-1A2B3C4D"
+	out := api.ListChannelExportResultsOutput{
+		Metrics: []api.ResultMetricOutput{{Name: "spend", Unit: "currency", Additive: true}},
+		Results: []api.ChannelExportDayOutput{
+			renamed,
+			// Another export's result matches no alias of its code.
+			result(t, "Cozy winter", "2026-12-03", `{"spend": 9}`),
+		},
+	}
+
+	// orc keeps names in lower case.
+	rows, _, err := Rows(out, []string{"poster_en_v2", "poster_en_v2 [e-1a2b3c4d]"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(rows) != 1 || rows[0].Name != "poster_en_v2 [e-1a2b3c4d]" || rows[0].Metrics["spend"] != 2.5 {
+		t.Fatalf("rows = %+v, want the renamed result under the alias of its code", rows)
 	}
 }

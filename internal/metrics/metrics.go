@@ -33,8 +33,9 @@ const SettleDays = 7
 const latestUTCOffset = 14 * time.Hour
 
 // codeSuffix is the code Layer appends to the name of an ad a channel export
-// makes, so a retried create finds the ad.
-var codeSuffix = regexp.MustCompile(` \[E-[0-9a-f]{8}\]$`)
+// makes, so a retried create finds the ad. orc keeps names in lower case, so
+// it matches either case.
+var codeSuffix = regexp.MustCompile(`(?i) \[(E-[0-9a-f]{8})\]$`)
 
 // Span is a read of Layer's results: Since to Until, both included.
 type Span struct {
@@ -80,14 +81,19 @@ type Row struct {
 }
 
 // Rows maps Layer's results to the rows of the names orc asked about. A
-// result matches a name by its name on the network, or by that name without
-// the code Layer appended, which is the creative name orc sent. Results of
-// other names, such as ads Layer published for someone else, are left out.
-// It also returns the metrics left out because they cannot be summed.
+// result matches a name by its name, by its channel export's code at the end
+// of a name (the alias orc keeps of what it published, whatever the network
+// calls the ad), or by its name without the code, which is the creative name
+// orc sent. Results of other names, such as ads Layer published for someone
+// else, are left out. It also returns the metrics left out because they
+// cannot be summed.
 func Rows(out api.ListChannelExportResultsOutput, names []string) ([]Row, []string, error) {
-	wanted := make(map[string]string, len(names))
+	w := wanted{names: make(map[string]string, len(names)), codes: map[string]string{}}
 	for _, n := range names {
-		wanted[key(n)] = n
+		w.names[key(n)] = n
+		if c := codeSuffix.FindStringSubmatch(n); c != nil {
+			w.codes[key(c[1])] = n
+		}
 	}
 
 	keep := map[string]bool{}
@@ -102,7 +108,7 @@ func Rows(out api.ListChannelExportResultsOutput, names []string) ([]Row, []stri
 
 	var rows []Row
 	for _, r := range out.Results {
-		name, ok := match(r.Name, wanted)
+		name, ok := w.match(r.Name, r.Code)
 		if !ok {
 			continue
 		}
@@ -133,12 +139,22 @@ func Rows(out api.ListChannelExportResultsOutput, names []string) ([]Row, []stri
 	return rows, skipped, nil
 }
 
-// match finds the name orc asked about that a result's name is.
-func match(name string, wanted map[string]string) (string, bool) {
-	if n, ok := wanted[key(name)]; ok {
+// wanted holds the names orc asked about, by key and by the code they end
+// with.
+type wanted struct {
+	names, codes map[string]string
+}
+
+// match finds the name orc asked about that a result is: by its name, its
+// code, or its name without the code.
+func (w wanted) match(name, code string) (string, bool) {
+	if n, ok := w.names[key(name)]; ok {
 		return n, true
 	}
-	if n, ok := wanted[key(codeSuffix.ReplaceAllString(name, ""))]; ok {
+	if n, ok := w.codes[key(code)]; ok && code != "" {
+		return n, true
+	}
+	if n, ok := w.names[key(codeSuffix.ReplaceAllString(name, ""))]; ok {
 		return n, true
 	}
 

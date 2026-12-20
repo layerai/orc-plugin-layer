@@ -250,7 +250,7 @@ routes:
 | ORC | Layer |
 | --- | --- |
 | Reading a period | `GET /v2/workspaces/{workspace}/channel-exports/results`, 31 days at a time, up to today and at most 37 months back |
-| Matching | By the ad's name: the alias the publisher recorded (`ff_poster_en_v2 [E-1a2b3c4d]`), or the creative name before Layer's code, for ads published before aliases were recorded. Other ads in the workspace are left out |
+| Matching | By the result's name, or its channel export's `code` against the code the publisher's alias ends with (`ff_poster_en_v2 [E-1a2b3c4d]`), so a renamed ad still matches; or by the creative name before Layer's code, for ads published before aliases were recorded. Other ads in the workspace are left out |
 | Metrics | Layer's `values`, by name, unchanged: `spend` (in the ad account's currency, its major unit), `impressions`, `clicks`, `installs`, `video_views`, `video_p25` to `video_p100`. A metric Layer says cannot be summed is left out, with a warning |
 | Dimensions | `ad` (the Meta ad ID) and `currency` |
 | The row's ID | The channel export's ID, as orc keeps it for the publication |
