@@ -1308,6 +1308,72 @@ text:
 	}
 }
 
+func TestPublishToGoogleAds(t *testing.T) {
+	f := newFake(t)
+	const logo = "7f9c2ba4-e88f-4b6a-a1b3-6f1d2c3e4a5b"
+	root := project(t, f, `, publish: { "google_ads.*": { account: { customer_id: "3330000000", campaign_id: "72", ad_group_id: "95" }, options: { demand_gen_ad: { business_name: "Cozy Games", descriptions: ["Play free today."] } }, link: "https://example.com/game", logos: ["`+logo+`"] } }`)
+	write(t, root, "project.yaml", strings.Replace(readFile(t, root, "project.yaml"), "  generate:\n", "  publish:\n    \"google_ads.*\": layer\n  generate:\n", 1))
+	write(t, root, "copy.yaml", `version: orc/v1
+kind: Copy
+name: tagline
+text: { en: Save the festival }
+`)
+	write(t, root, "deliverables.yaml", `version: orc/v1
+kind: Deliverable
+name: poster
+from: asset.key_art
+target: google_ads.demand_gen_square
+matrix: { locale: project.locales }
+text: { headline: copy.tagline }
+`)
+	write(t, root, "targets.yaml", `version: orc-targets/v1
+id: google_ads.demand_gen_square
+network: google_ads
+placement: Demand Gen
+media: [image]
+aspect_ratios: ["1:1"]
+text:
+  headline: { truncates: 30 }
+`)
+
+	orc(t, "init", "--yes", root)
+	orc(t, "build", "--yes", root)
+	if out := orc(t, "publish", "--yes", root); !strings.Contains(out, "Publish complete: 1 published, 0 updated, 0 retired.") {
+		t.Fatalf("publish:\n%s", out)
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.exports) != 1 {
+		t.Fatalf("channel exports = %+v", f.exports)
+	}
+	export := f.exports[0]
+
+	// A paused Demand Gen image ad in the configured ad group: the poster in
+	// the square slot, then the logo, and the ad's text from orc's copy ahead
+	// of the configured defaults.
+	if export["channel"] != "google_ads" || export["placement_key"] != "google_ads:demand_gen_image" || export["is_published"] != false {
+		t.Errorf("export = %v, want a paused Demand Gen image ad", export)
+	}
+	if ids, _ := export["file_ids"].([]any); len(ids) != 2 || ids[1] != logo {
+		t.Errorf("file_ids = %v, want the poster then the logo", ids)
+	}
+	options := export["options"].(map[string]any)
+	if roles := fmt.Sprint(options["asset_roles"]); roles != "[SQUARE_MARKETING_IMAGE LOGO]" {
+		t.Errorf("asset_roles = %s", roles)
+	}
+	ad := options["demand_gen_ad"].(map[string]any)
+	if name, _ := ad["name"].(string); name != export["name"] {
+		t.Errorf("the ad's name = %q, want the creative name %q", name, export["name"])
+	}
+	if fmt.Sprint(ad["headlines"]) != "[Save the festival]" || fmt.Sprint(ad["descriptions"]) != "[Play free today.]" {
+		t.Errorf("the ad's text = %v", ad)
+	}
+	if ad["final_url"] != "https://example.com/game" || ad["business_name"] != "Cozy Games" {
+		t.Errorf("the ad's link and business = %v", ad)
+	}
+}
+
 func TestMetricsFromLayersDailyResults(t *testing.T) {
 	f := newFake(t)
 	root := project(t, f, `, publish: { "meta.*": { account: { ad_account_id: act_1, ad_set_id: "2" } } }`)

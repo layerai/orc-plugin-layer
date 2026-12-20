@@ -20,8 +20,9 @@ import (
 )
 
 // publisher ships deliverables as Layer channel exports: a meta.* deliverable
-// becomes a paused ad in the ad set config.publish names, under orc's
-// creative name. A new version names the old one's export as the one it
+// becomes a paused ad in the ad set config.publish names, and a google_ads.*
+// one a paused Demand Gen ad in the ad group it names, under orc's creative
+// name. A new version names the old one's export as the one it
 // replaces, and Layer takes the old ad down once the new one is up.
 type publisher struct{}
 
@@ -75,7 +76,7 @@ func (publisher) Publish(req sdk.PublishRequest) (*sdk.PublishSubmission, error)
 		return nil, sdk.Errorf(sdk.CodeInvalidInput, "%v", err)
 	}
 	if len(skipped) > 0 {
-		sdk.Log("warn", fmt.Sprintf("%s: Meta ads have no place for %s; published without it", r.Deliverable, strings.Join(skipped, ", ")))
+		sdk.Log("warn", fmt.Sprintf("%s: %s have no place for %s; published without it", r.Deliverable, r.NetworkName(), strings.Join(skipped, ", ")))
 	}
 
 	key := publishing.IdempotencyKey(r)
