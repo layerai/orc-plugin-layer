@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 const (
@@ -60,6 +61,9 @@ type fakeLayer struct {
 
 	// priorRuns are inferences made before the test, outside orc.
 	priorRuns map[string]bool
+
+	// resultSpans are the spans the daily results endpoint was asked for.
+	resultSpans [][2]string
 
 	// exports are the channel exports asked for, in order, each with its
 	// idempotency key; retired are the IDs of those taken down.
@@ -457,6 +461,44 @@ func newFake(t *testing.T) *fakeLayer {
 			status = "published"
 		}
 		writeJSON(w, 200, exportOutput(i, status))
+	})
+	// Daily results: every published export delivered on each of the last
+	// three days, and so did an ad Layer made for someone else.
+	api.HandleFunc("GET /v2/workspaces/{ws}/channel-exports/results", func(w http.ResponseWriter, r *http.Request) {
+		f.recordAuth(r)
+		since, _ := time.Parse(time.DateOnly, r.URL.Query().Get("since"))
+		until, _ := time.Parse(time.DateOnly, r.URL.Query().Get("until"))
+
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.resultSpans = append(f.resultSpans, [2]string{r.URL.Query().Get("since"), r.URL.Query().Get("until")})
+
+		names := map[string]string{"77777777-7777-7777-7777-777777777777": "Someone else's ad [E-77777777]"}
+		for i := range f.exports {
+			if f.polls[exportID(i)] >= 2 {
+				names[exportID(i)] = exportOutput(i, "published")["name"].(string)
+			}
+		}
+		results := []map[string]any{}
+		today := time.Now().UTC().Truncate(24 * time.Hour)
+		for days := 3; days >= 1; days-- {
+			day := today.AddDate(0, 0, -days)
+			if day.Before(since) || day.After(until) {
+				continue
+			}
+			for id, name := range names {
+				results = append(results, map[string]any{
+					"channel_export_id": id, "code": name[len(name)-11 : len(name)-1], "name": name, "external_id": "1202" + id[len(id)-4:],
+					"day": day.Format(time.DateOnly), "currency": "USD", "values": map[string]any{"spend": 1.5, "impressions": 100, "clicks": 3},
+				})
+			}
+		}
+		metrics := []map[string]any{
+			{"name": "spend", "unit": "currency", "additive": true, "description": "Amount spent."},
+			{"name": "impressions", "unit": "count", "additive": true, "description": "Times it was on a screen."},
+			{"name": "clicks", "unit": "count", "additive": true, "description": "Clicks to its destination."},
+		}
+		writeJSON(w, 200, map[string]any{"since": r.URL.Query().Get("since"), "until": r.URL.Query().Get("until"), "metrics": metrics, "results": results})
 	})
 	api.HandleFunc("POST /v2/workspaces/{ws}/channel-exports/{id}/retire", func(w http.ResponseWriter, r *http.Request) {
 		f.recordAuth(r)
@@ -1279,6 +1321,135 @@ text:
 	defer f.mu.Unlock()
 	if len(f.retired) != 1 || f.retired[0] != exportID(1) {
 		t.Errorf("retired = %v, want the current version %s", f.retired, exportID(1))
+	}
+}
+
+func TestPublishToGoogleAds(t *testing.T) {
+	f := newFake(t)
+	const logo = "7f9c2ba4-e88f-4b6a-a1b3-6f1d2c3e4a5b"
+	root := project(t, f, `, publish: { "google_ads.*": { account: { customer_id: "3330000000", campaign_id: "72", ad_group_id: "95" }, options: { demand_gen_ad: { business_name: "Cozy Games", descriptions: ["Play free today."] } }, link: "https://example.com/game", logos: ["`+logo+`"] } }`)
+	write(t, root, "project.yaml", strings.Replace(readFile(t, root, "project.yaml"), "  generate:\n", "  publish:\n    \"google_ads.*\": layer\n  generate:\n", 1))
+	write(t, root, "copy.yaml", `version: orc/v1
+kind: Copy
+name: tagline
+text: { en: Save the festival }
+`)
+	write(t, root, "deliverables.yaml", `version: orc/v1
+kind: Deliverable
+name: poster
+from: asset.key_art
+target: google_ads.demand_gen_square
+matrix: { locale: project.locales }
+text: { headline: copy.tagline }
+`)
+	write(t, root, "targets.yaml", `version: orc-targets/v1
+id: google_ads.demand_gen_square
+network: google_ads
+placement: Demand Gen
+media: [image]
+aspect_ratios: ["1:1"]
+text:
+  headline: { truncates: 30 }
+`)
+
+	orc(t, "init", "--yes", root)
+	orc(t, "build", "--yes", root)
+	if out := orc(t, "publish", "--yes", root); !strings.Contains(out, "Publish complete: 1 published, 0 updated, 0 retired.") {
+		t.Fatalf("publish:\n%s", out)
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.exports) != 1 {
+		t.Fatalf("channel exports = %+v", f.exports)
+	}
+	export := f.exports[0]
+
+	// A paused Demand Gen image ad in the configured ad group: the poster in
+	// the square slot, then the logo, and the ad's text from orc's copy ahead
+	// of the configured defaults.
+	if export["channel"] != "google_ads" || export["placement_key"] != "google_ads:demand_gen_image" || export["is_published"] != false {
+		t.Errorf("export = %v, want a paused Demand Gen image ad", export)
+	}
+	if ids, _ := export["file_ids"].([]any); len(ids) != 2 || ids[1] != logo {
+		t.Errorf("file_ids = %v, want the poster then the logo", ids)
+	}
+	options := export["options"].(map[string]any)
+	if roles := fmt.Sprint(options["asset_roles"]); roles != "[SQUARE_MARKETING_IMAGE LOGO]" {
+		t.Errorf("asset_roles = %s", roles)
+	}
+	ad := options["demand_gen_ad"].(map[string]any)
+	if name, _ := ad["name"].(string); name != export["name"] {
+		t.Errorf("the ad's name = %q, want the creative name %q", name, export["name"])
+	}
+	if fmt.Sprint(ad["headlines"]) != "[Save the festival]" || fmt.Sprint(ad["descriptions"]) != "[Play free today.]" {
+		t.Errorf("the ad's text = %v", ad)
+	}
+	if ad["final_url"] != "https://example.com/game" || ad["business_name"] != "Cozy Games" {
+		t.Errorf("the ad's link and business = %v", ad)
+	}
+}
+
+func TestMetricsFromLayersDailyResults(t *testing.T) {
+	f := newFake(t)
+	root := project(t, f, `, publish: { "meta.*": { account: { ad_account_id: act_1, ad_set_id: "2" } } }`)
+	write(t, root, "project.yaml", strings.Replace(readFile(t, root, "project.yaml"), "  generate:\n",
+		"  publish:\n    \"meta.*\": layer\n  metrics:\n    \"meta.*\": layer\n  generate:\n", 1))
+	write(t, root, "deliverables.yaml", `version: orc/v1
+kind: Deliverable
+name: poster
+from: asset.key_art
+target: meta.feed
+matrix: { locale: project.locales }
+`)
+	write(t, root, "targets.yaml", `version: orc-targets/v1
+id: meta.feed
+network: meta
+placement: Feed
+media: [image]
+`)
+
+	orc(t, "init", "--yes", root)
+	orc(t, "build", "--yes", root)
+	orc(t, "publish", "--yes", root)
+
+	// The publisher reports the name Layer gave the ad, so orc keeps it as
+	// the creative name's alias, keyed as orc compares names.
+	var st struct {
+		Names map[string]struct {
+			Of string `json:"of"`
+		} `json:"names"`
+	}
+	if err := json.Unmarshal([]byte(readFile(t, root, ".orc/state.json")), &st); err != nil {
+		t.Fatal(err)
+	}
+	var alias string
+	for name, n := range st.Names {
+		if n.Of != "" {
+			alias = name
+		}
+	}
+	if !strings.HasSuffix(strings.ToLower(alias), " [e-00000001]") {
+		t.Errorf("the state's names = %+v, want the coded name as an alias", st.Names)
+	}
+
+	since := time.Now().UTC().AddDate(0, 0, -40).Format(time.DateOnly)
+	out := orc(t, "metrics", "import", "--since", since, root)
+	if !strings.Contains(out, "3 rows for 2 names") || !strings.Contains(out, "3 matched a published creative, 0 did not") {
+		t.Errorf("metrics import:\n%s", out)
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.resultSpans) != 2 {
+		t.Errorf("results read in %v, want two spans of 31 days at most", f.resultSpans)
+	}
+	for _, span := range f.resultSpans {
+		s, _ := time.Parse(time.DateOnly, span[0])
+		u, _ := time.Parse(time.DateOnly, span[1])
+		if days := int(u.Sub(s).Hours()/24) + 1; days > 31 {
+			t.Errorf("span %v covers %d days", span, days)
+		}
 	}
 }
 

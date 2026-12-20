@@ -26,6 +26,7 @@ import (
 	"github.com/layerai/orc/sdk"
 
 	"github.com/layerai/orc-plugin-layer/internal/inference"
+	"github.com/layerai/orc-plugin-layer/internal/metrics"
 	"github.com/layerai/orc-plugin-layer/internal/publishing"
 	"github.com/layerai/orc-plugin-layer/internal/storage"
 	"github.com/layerai/orc-plugin-layer/internal/trends"
@@ -43,10 +44,11 @@ func init() {
 		Description: sdk.Description{
 			Name:      "layer",
 			Version:   Version,
-			Types:     []string{"generator", "judge", "storage", "feed", "publisher"},
+			Types:     []string{"generator", "judge", "storage", "feed", "publisher", "metrics"},
 			Generator: &sdk.GeneratorInfo{Recipes: []string{"image.*", "video.*", "audio.*", "3d.*"}},
 			Feed:      &sdk.FeedInfo{Schemes: []string{trends.Scheme}},
 			Publisher: &sdk.PublisherInfo{Targets: publishing.Targets},
+			Metrics:   &sdk.MetricsInfo{SettleDays: metrics.SettleDays},
 			Permissions: sdk.Permissions{
 				Hosts: hosts,
 				Credentials: []sdk.Credential{{
@@ -61,6 +63,7 @@ func init() {
 		Storage:   projectStorage{},
 		Feed:      feed{},
 		Publisher: publisher{},
+		Metrics:   metricsSource{},
 	})
 }
 

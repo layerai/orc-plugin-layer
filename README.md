@@ -4,8 +4,9 @@ The [Layer](https://layer.ai) plugin for [ORC](https://github.com/layerai/orc), 
 for Creatives. It builds a project's assets with Layer: images, video, audio and 3D, on any model
 Layer offers, paid in Creative Units from your workspace.
 
-> Status: early. The plugin is a generator, a judge, storage, a feed of Layer's trends and a
-> publisher to Meta ads; the other plugin types follow.
+> Status: early. The plugin is a generator, a judge, storage, a feed of Layer's trends, a
+> publisher to Meta ads and Google Ads, and a metrics source for what it published; the other plugin
+> types follow.
 
 ## Use it
 
@@ -225,12 +226,77 @@ plugins:
 | The creative name | The export's `name`. Layer ends the ad's name with the export's code, `ff_poster_en_v2 [E-1a2b3c4d]`, and finds the ad by it when a step is retried, so Meta never gets a second ad |
 | The text | `primary_text` and `headline` become the ad's primary text and headline; a field Meta has no place for is left out, with a warning |
 | Waiting for it | `GET /channel-exports/{id}` until it is `published` or `failed` |
-| What orc keeps | The channel export's ID, the ad's link in Ads Manager, and the ad's name on Meta, so metrics that report it match the creative name orc issued |
+| What orc keeps | The channel export's ID, the ad's link in Ads Manager, and the ad's coded name as an alias of the creative name, so metrics that report it match |
 | A new version | A new export with `replaces_id`: Layer pauses the old ad once the new one is up |
 | Retiring an instance | `POST /channel-exports/{id}/retire`: Layer pauses the ad, and never deletes it |
 
 Publishing sends an idempotency key per instance and version, so a retried publish never makes a
 second ad.
+
+## Publishing to Google Ads
+
+`google_ads.*` deliverables go the same way, as paused Demand Gen ads in the ad group their target
+is configured for (connect Google Ads in the Layer app first). An instance with a video becomes a
+video ad, any other an image ad.
+
+```yaml
+# project.yaml
+routes:
+  publish:
+    "google_ads.*": layer
+plugins:
+  layer:
+    config:
+      publish:
+        "google_ads.*":
+          account: { customer_id: "3330000000", campaign_id: "72", ad_group_id: "95" }
+          options:
+            demand_gen_ad:                         # defaults every ad starts from
+              business_name: Cozy Games
+              descriptions: ["Play free today."]
+          link: https://play.google.com/store/apps/details?id=com.example.game
+          logos: [7f9c2ba4-e88f-4b6a-a1b3-6f1d2c3e4a5b] # Layer file IDs of square logos
+```
+
+| ORC | Layer |
+| --- | --- |
+| Publishing an instance | A channel export on `google_ads`, placement `google_ads:demand_gen_image` or `google_ads:demand_gen_video` |
+| Each file's slot | A video fills `YOUTUBE_VIDEO`; an image the slot of its target's aspect ratio: `1.91:1` landscape, `1:1` square, `4:5` portrait, `9:16` tall portrait. A target sets one ratio, or one per image. The logos follow, in `LOGO` |
+| The creative name | The ad's name in its ad group, and the export's `name`, which Layer ends with the export's code |
+| The text | `headline` and `title` go first in the ad's headlines, `description` and `primary_text` in its descriptions, `long_headline` in a video ad's long headlines, ahead of the configured defaults, 5 of each at most; a field the ad has no place for is left out, with a warning |
+| The link | `link` is the ad's final URL, unless `demand_gen_ad.final_url` sets one |
+| A new version, retiring | As on Meta: Layer pauses the old ad. Needs Layer to retire Google Ads exports ([layerai/app#12926](https://github.com/layerai/app/pull/12926)) |
+
+Layer checks the ad as Google would (a logo, the text's lengths, an image ad's landscape or square
+image) before any file goes up, and refuses it with words that say what to fix.
+
+## Metrics of what it published
+
+`orc metrics import` reads how the ads did from Layer's daily results of its channel exports, one
+row per ad per day it delivered, as Meta reports it. Route the targets you publish with Layer to
+it:
+
+```yaml
+# project.yaml
+routes:
+  publish:
+    "meta.*": layer
+  metrics:
+    "meta.*": layer
+```
+
+| ORC | Layer |
+| --- | --- |
+| Reading a period | `GET /v2/workspaces/{workspace}/channel-exports/results`, 31 days at a time, up to today and at most 37 months back |
+| Matching | By the result's name, or its channel export's `code` against the code the publisher's alias ends with (`ff_poster_en_v2 [E-1a2b3c4d]`), so a renamed ad still matches; or by the creative name before Layer's code, for ads published before aliases were recorded. Other ads in the workspace are left out |
+| Metrics | Layer's `values`, by name, unchanged: `spend` (in the ad account's currency, its major unit), `impressions`, `clicks`, `installs`, `video_views`, `video_p25` to `video_p100`. A metric Layer says cannot be summed is left out, with a warning |
+| Dimensions | `ad` (the Meta ad ID) and `currency` |
+| The row's ID | The channel export's ID, as orc keeps it for the publication |
+| Settling | Meta revises recent days, so each import reads the last 7 days again |
+
+Each day is the ad account's day, as Meta reports it. Reading results needs Meta's insights
+granted to Layer's Meta connection; without it, Layer refuses the whole read and the import says
+why.
 
 ## Config
 
@@ -244,7 +310,7 @@ second ad.
 | `rules` | Scoring rule per test, `{ test.brand: <rule ID or name> }`, for tests whose rule is not named like the test |
 | `project` | A Layer project ID: the project that keeps the outputs with `storage: layer` (required then), and whose scoring rules judge tests as well as the workspace's |
 | `min_score` | The score from 0 to 100 a case must reach when its rule sets no threshold |
-| `publish` | Where `orc publish` sends deliverables, by target pattern (`meta.reels`, `meta.*`, `*`): `{ account, options, link }`, following Layer's channel schema. See [Publishing to Meta ads](#publishing-to-meta-ads) |
+| `publish` | Where `orc publish` sends deliverables, by target pattern (`meta.reels`, `meta.*`, `*`): `{ account, options, link, logos }`, following Layer's channel schema. See [Publishing to Meta ads](#publishing-to-meta-ads) and [Publishing to Google Ads](#publishing-to-google-ads) |
 | `base_url` | Another Layer stack's API |
 
 ## How it is built
