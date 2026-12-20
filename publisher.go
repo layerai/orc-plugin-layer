@@ -98,7 +98,7 @@ func (publisher) Publish(req sdk.PublishRequest) (*sdk.PublishSubmission, error)
 	case o.Err != nil:
 		return nil, sdk.Errorf(sdk.CodeInvalidInput, "%v", o.Err)
 	case o.Done:
-		return &sdk.PublishSubmission{Published: &sdk.Published{ExternalID: o.ExternalID, URL: o.URL}, Resources: made.resources}, nil
+		return &sdk.PublishSubmission{Published: &sdk.Published{ExternalID: o.ExternalID, URL: o.URL, Name: o.Name}, Resources: made.resources}, nil
 	}
 
 	return &sdk.PublishSubmission{Job: export.ChannelExportId.String(), Resources: made.resources}, nil
@@ -135,7 +135,7 @@ func (publisher) Poll(job string) (*sdk.PublishStatus, error) {
 		if adID, _ := resp.JSON200.ExternalId.Get(); adID != "" {
 			sdk.Log("info", fmt.Sprintf("channel export %s is up on the network as %s, paused until its owners turn it on", job, adID))
 		}
-		return sdk.PublishedAs(sdk.Published{ExternalID: o.ExternalID, URL: o.URL}), nil
+		return sdk.PublishedAs(sdk.Published{ExternalID: o.ExternalID, URL: o.URL, Name: o.Name}), nil
 	}
 
 	return sdk.Publishing(publishPollMS), nil
