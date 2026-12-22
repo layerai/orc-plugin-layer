@@ -21,6 +21,7 @@ import (
 type Request struct {
 	Node   string            `json:"node"`
 	Recipe string            `json:"recipe"`
+	Model  string            `json:"model,omitempty"`
 	Prompt string            `json:"prompt,omitempty"`
 	Params map[string]any    `json:"params,omitempty"`
 	Axes   map[string]string `json:"axes,omitempty"`
@@ -168,6 +169,9 @@ func Build(req Request, cfg Config, upload Uploader, sets ReferenceSets, default
 		}
 	}
 
+	if model == "" {
+		model = req.Model
+	}
 	if model == "" {
 		model = cfg.Models[modality]
 	}
