@@ -42,7 +42,7 @@ it is never sent to storage.
 | ORC | Layer |
 | --- | --- |
 | `recipe: image.*`, `video.*`, `audio.*`, `3d.*` | An inference of that modality |
-| `params.model` | `base_model_id`; else `config.models.<modality>`; else Layer's recommended model for the modality |
+| `params.model` | `base_model_id`; else the model the route names; else `config.models.<modality>`; else Layer's recommended model for the modality |
 | `prompt`, plus the prompts of the entities it uses | The prompt. An asset with no prompt, such as text to speech, uses its copy |
 | An entity's images | Its reference set, which Layer applies as each model allows: reference images, a trained style, or prompt text |
 | An upstream asset's output | The starting point: `init_image`, `first_frame`, `init_video` or `init_audio`, by modality and media type |
