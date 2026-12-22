@@ -91,6 +91,36 @@ func TestBuildAnImageFromAnEntity(t *testing.T) {
 	}
 }
 
+// The asset's own model wins, then the one the project's route names, then the
+// plugin's config, then Layer's recommendation.
+func TestBuildPicksTheModel(t *testing.T) {
+	config := map[string]string{"image": "from-config"}
+	params := map[string]any{"model": "from-params"}
+
+	for name, tc := range map[string]struct {
+		params map[string]any
+		route  string
+		config map[string]string
+		want   string
+	}{
+		"params":         {params, "from-route", config, "from-params"},
+		"route":          {nil, "from-route", config, "from-route"},
+		"config":         {nil, "", config, "from-config"},
+		"recommendation": {nil, "", nil, "from-layer"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := Request{Node: "asset.key_art", Recipe: "image.key_art", Model: tc.route, Prompt: "a yeti", Params: tc.params}
+			out, err := Build(req, Config{Models: tc.config}, (&recorder{}).upload, noSets, func(string) (string, error) { return "from-layer", nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := bodyJSON(t, out)["base_model_id"]; got != tc.want {
+				t.Errorf("model = %v, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestBuildAVideoFromAnUpstreamImage(t *testing.T) {
 	rec := &recorder{}
 	req := Request{
@@ -156,7 +186,7 @@ func TestBuildRejects(t *testing.T) {
 		req  Request
 		want string
 	}{
-		"unknown recipe":   {Request{Recipe: "text.poem"}, "image.*, video.*, audio.* and 3d.*"},
+		"unknown recipe":   {Request{Recipe: "text.poem"}, "image.*, video.*, audio.* and three_d.*"},
 		"unknown param":    {Request{Recipe: "image.x", Params: map[string]any{"model": "m", "shade": "red"}}, `unknown field "shade"`},
 		"bad duration":     {Request{Recipe: "video.x", Params: map[string]any{"model": "m", "duration": "long"}}, "must be seconds"},
 		"undescribed file": {Request{Recipe: "image.x", Params: map[string]any{"model": "m"}, Inputs: []Input{{Node: "asset.a", Kind: "asset", Refs: []string{"sha256:x"}}}}, ""},
