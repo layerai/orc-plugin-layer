@@ -30,6 +30,7 @@ import (
 	"github.com/layerai/orc-plugin-layer/internal/links"
 	"github.com/layerai/orc-plugin-layer/internal/metrics"
 	"github.com/layerai/orc-plugin-layer/internal/publishing"
+	"github.com/layerai/orc-plugin-layer/internal/review"
 	"github.com/layerai/orc-plugin-layer/internal/storage"
 	"github.com/layerai/orc-plugin-layer/internal/trends"
 )
@@ -47,7 +48,7 @@ func init() {
 			Name:      "layer",
 			Version:   Version,
 			Types:     []string{"generator", "judge", "storage", "feed", "publisher", "metrics"},
-			Generator: &sdk.GeneratorInfo{Recipes: []string{"image.*", "video.*", "audio.*", "three_d.*", "3d.*", "world.create", "shader.create"}},
+			Generator: &sdk.GeneratorInfo{Recipes: []string{"image.*", "video.*", "audio.*", "three_d.*", "3d.*", "world.create", "shader.create"}, Review: true},
 			Feed:      &sdk.FeedInfo{Schemes: []string{trends.Scheme}},
 			Publisher: &sdk.PublisherInfo{Targets: publishing.Targets},
 			Metrics:   &sdk.MetricsInfo{SettleDays: metrics.SettleDays},
@@ -81,7 +82,7 @@ var configSchema = map[string]any{
 		"batch_size": map[string]any{"type": "integer", "description": "Outputs per asset, 1 by default"},
 		"session":    map[string]any{"type": "string", "description": "Session the runs appear under in the Layer app, orc by default"},
 		"rules":      map[string]any{"type": "object", "description": "Scoring rule ID or name per test (test.brand), for tests whose rule is not named like the test"},
-		"project":    map[string]any{"type": "string", "description": "A Layer project ID: the project that keeps the outputs when the project stores them with this plugin, and whose scoring rules judge tests as well as the workspace's"},
+		"project":    map[string]any{"type": "string", "description": "A Layer project ID: the project that keeps the outputs when the project stores them with this plugin, whose scoring rules judge tests as well as the workspace's, and where people approve assets that ask for a review"},
 		"publish": map[string]any{
 			"type": "object",
 			"description": "Where deliverables are published, by target pattern (meta.reels, meta.*): " +
@@ -176,7 +177,31 @@ func (generator) Submit(req sdk.Request) (*sdk.Submission, error) {
 		return nil, sdk.Errorf(sdk.CodeInternal, "reading the request: %v", err)
 	}
 
+	if err := checkReview(cfg, req); err != nil {
+		return nil, err
+	}
+
 	made := newLedger(ctx, c, cfg)
+	if req.Review != nil && len(req.Review.Outputs) > 0 {
+		return submitReviewOfFiles(ctx, c, cfg, req, made)
+	}
+
+	sub, err := submitRun(ctx, c, cfg, req, in, made)
+	if err != nil || req.Review == nil {
+		return sub, err
+	}
+
+	// A person approves what the run makes: Poll opens the slot once the run
+	// is done.
+	run, _ := uuid.Parse(sub.Job)
+	sub.Job = review.ReviewedRunJob(run, made.session, req.Node)
+
+	return sub, nil
+}
+
+// submitRun starts the run that makes the asset, a tool's or a plain
+// generation, and names the inference as the job.
+func submitRun(ctx context.Context, c *layer.Client, cfg inference.Config, req sdk.Request, in inference.Request, made *ledger) (*sdk.Submission, error) {
 	upload := uploader(ctx, c, cfg, made)
 
 	if tool, ok := inference.ToolFor(in.Recipe); ok {
@@ -223,30 +248,44 @@ func (generator) Poll(job string) (*sdk.Status, error) {
 		return nil, err
 	}
 
-	id, err := uuid.Parse(job)
+	j, err := review.Parse(job)
 	if err != nil {
-		return nil, sdk.Errorf(sdk.CodeNotFound, "job %q is not a Layer inference ID", job)
+		return nil, sdk.Errorf(sdk.CodeNotFound, "%v", err)
 	}
 
+	switch j.Kind {
+	case review.ReviewedRun:
+		return pollReviewedRun(ctx, c, cfg, job, j)
+	case review.Slot:
+		return pollSlot(ctx, c, cfg, j)
+	}
+
+	status, _, err := pollRun(ctx, c, cfg, j.Inference)
+
+	return status, err
+}
+
+// pollRun reads a run: running until Layer is done with it, then its files.
+func pollRun(ctx context.Context, c *layer.Client, cfg inference.Config, id uuid.UUID) (*sdk.Status, *api.GetInferenceRunV2Output, error) {
 	run, err := c.GetInference(ctx, cfg.Workspace, id)
 	if err != nil {
-		return nil, protocolError(err)
+		return nil, nil, protocolError(err)
 	}
 
 	done, err := layer.Done(run)
 	if err != nil {
-		return nil, protocolError(err)
+		return nil, nil, protocolError(err)
 	}
 	if !done {
 		pollAfter := 2000
 		if seconds, err := run.PollIntervalSeconds.Get(); err == nil && seconds > 0 {
 			pollAfter = seconds * 1000
 		}
-		return sdk.Running(0, pollAfter), nil
+		return sdk.Running(0, pollAfter), run, nil
 	}
 
 	if warning, err := run.ReferenceSetsWarning.Get(); err == nil && warning != "" {
-		sdk.Log("warn", fmt.Sprintf("inference %s: %s", job, warning))
+		sdk.Log("warn", fmt.Sprintf("inference %s: %s", id, warning))
 	}
 
 	assets, _ := run.Outputs.Get()
@@ -255,10 +294,12 @@ func (generator) Poll(job string) (*sdk.Status, error) {
 		outputs = append(outputs, sdk.Output{URL: a.Url, MediaType: a.ContentType})
 	}
 
-	return sdk.Done(outputs...), nil
+	return sdk.Done(outputs...), run, nil
 }
 
 func (generator) Cancel(job string) error {
+	ctx := context.Background()
+
 	cfg, err := config()
 	if err != nil {
 		return err
@@ -268,12 +309,19 @@ func (generator) Cancel(job string) error {
 		return err
 	}
 
-	id, err := uuid.Parse(job)
+	j, err := review.Parse(job)
 	if err != nil {
 		return nil
 	}
+	if j.Kind != review.Run {
+		return cancelReview(ctx, c, cfg, job, j)
+	}
 
-	if err := c.CancelInference(context.Background(), cfg.Workspace, id); err != nil {
+	return cancelRun(ctx, c, cfg, j.Inference)
+}
+
+func cancelRun(ctx context.Context, c *layer.Client, cfg inference.Config, id uuid.UUID) error {
+	if err := c.CancelInference(ctx, cfg.Workspace, id); err != nil {
 		return protocolError(err)
 	}
 
@@ -289,6 +337,9 @@ func (generator) Cancel(job string) error {
 type ledger struct {
 	resources []sdk.Resource
 	app       func() links.App
+
+	// session is the session of the last run reported, uuid.Nil when none.
+	session uuid.UUID
 }
 
 func newLedger(ctx context.Context, c *layer.Client, cfg inference.Config) *ledger {
@@ -316,6 +367,7 @@ func (l *ledger) addRun(node string, id uuid.UUID, session nullable.Nullable[uui
 	var link string
 	if s, err := session.Get(); err == nil {
 		link = l.app().Session(s)
+		l.session = s
 	}
 	l.add(node, "", id, link)
 }

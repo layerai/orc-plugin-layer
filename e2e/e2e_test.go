@@ -69,6 +69,59 @@ type fakeLayer struct {
 	// idempotency key; retired are the IDs of those taken down.
 	exports []map[string]any
 	retired []string
+
+	// slots are the slots opened, in order; sessions are the sessions made
+	// for them.
+	slots    []*fakeSlot
+	sessions []map[string]any
+}
+
+// fakeSlot is a slot in Layer, where a person approves a file.
+type fakeSlot struct {
+	id, project, ref, label, session string
+	status, filled, filledBy         string
+	candidates                       []string
+}
+
+func (s *fakeSlot) json() map[string]any {
+	candidates := []map[string]any{}
+	for _, c := range s.candidates {
+		candidates = append(candidates, map[string]any{"file_id": c, "added_by_id": nil, "created_at": "2026-12-22T00:00:00Z"})
+	}
+	var session, url, filled, filledBy any
+	if s.session != "" {
+		session, url = s.session, "https://layer.test/e2e/sessions/"+s.session
+	}
+	if s.filled != "" {
+		filled, filledBy = s.filled, s.filledBy
+	}
+
+	return map[string]any{
+		"id": s.id, "project_id": s.project, "session_id": session, "url": url, "label": s.label, "description": nil,
+		"ref": s.ref, "mode": "approve", "status": s.status, "due_at": nil, "assignee_id": nil, "assignee_actor_id": nil,
+		"candidates": candidates, "filled_file_id": filled, "filled_by_id": filledBy, "filled_at": nil,
+		"canceled_by_id": nil, "canceled_at": nil, "created_by_id": nil,
+		"created_at": "2026-12-22T00:00:00Z", "updated_at": "2026-12-22T00:00:00Z",
+	}
+}
+
+// reviewer is the person who approves files in the tests.
+const reviewer = "88888888-8888-8888-8888-888888888888"
+
+// fill fills slot i with a file, as a person approving it in Layer does.
+func (f *fakeLayer) fill(i int, file string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.slots[i].status, f.slots[i].filled, f.slots[i].filledBy = "filled", file, reviewer
+}
+
+func (f *fakeLayer) slot(id string) *fakeSlot {
+	for _, s := range f.slots {
+		if s.id == id {
+			return s
+		}
+	}
+	return nil
 }
 
 type hashedFile struct {
@@ -395,6 +448,97 @@ func newFake(t *testing.T) *fakeLayer {
 			run["outputs"] = []map[string]any{{"file_id": id, "url": f.storageURL() + "/media/" + id, "content_type": "image/png"}}
 		}
 		writeJSON(w, 200, run)
+	})
+
+	// Slots, and the sessions people fill them in.
+	api.HandleFunc("POST /v2/workspaces/{ws}/sessions", func(w http.ResponseWriter, r *http.Request) {
+		f.recordAuth(r)
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+
+		f.mu.Lock()
+		f.sessions = append(f.sessions, req)
+		id := fmt.Sprintf("99999999-9999-9999-9999-%012d", len(f.sessions))
+		f.mu.Unlock()
+
+		writeJSON(w, 201, map[string]any{"session_id": id, "name": req["name"], "project_id": req["project_id"], "created_at": "2026-12-22T00:00:00Z"})
+	})
+	api.HandleFunc("POST /v2/workspaces/{ws}/projects/{project}/slots", func(w http.ResponseWriter, r *http.Request) {
+		f.recordAuth(r)
+		var req struct {
+			Label   string   `json:"label"`
+			Ref     string   `json:"ref"`
+			Session string   `json:"session_id"`
+			Files   []string `json:"file_ids"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for _, s := range f.slots {
+			if s.project == r.PathValue("project") && s.ref == req.Ref && s.status == "open" {
+				writeJSON(w, 200, s.json())
+				return
+			}
+		}
+		s := &fakeSlot{
+			id: fmt.Sprintf("77777777-7777-7777-7777-%012d", len(f.slots)+1), project: r.PathValue("project"),
+			ref: req.Ref, label: req.Label, session: req.Session, status: "open", candidates: req.Files,
+		}
+		f.slots = append(f.slots, s)
+		writeJSON(w, 201, s.json())
+	})
+	api.HandleFunc("GET /v2/workspaces/{ws}/projects/{project}/slots", func(w http.ResponseWriter, r *http.Request) {
+		f.recordAuth(r)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		found := []map[string]any{}
+		for i := len(f.slots) - 1; i >= 0; i-- {
+			if s := f.slots[i]; s.project == r.PathValue("project") && s.ref == r.URL.Query().Get("ref") {
+				found = append(found, s.json())
+			}
+		}
+		writeJSON(w, 200, map[string]any{"slots": found, "has_more_results": false, "next_cursor": nil})
+	})
+	api.HandleFunc("GET /v2/workspaces/{ws}/projects/{project}/slots/{slot}", func(w http.ResponseWriter, r *http.Request) {
+		f.recordAuth(r)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if s := f.slot(r.PathValue("slot")); s != nil {
+			writeJSON(w, 200, s.json())
+			return
+		}
+		writeJSON(w, 404, map[string]any{"status": 404, "error_code": "SLOT_NOT_FOUND"})
+	})
+	api.HandleFunc("POST /v2/workspaces/{ws}/projects/{project}/slots/{slot}/cancel", func(w http.ResponseWriter, r *http.Request) {
+		f.recordAuth(r)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		s := f.slot(r.PathValue("slot"))
+		switch {
+		case s == nil:
+			writeJSON(w, 404, map[string]any{"status": 404, "error_code": "SLOT_NOT_FOUND"})
+		case s.status == "filled":
+			writeJSON(w, 409, map[string]any{"status": 409, "error_code": "SLOT_NOT_OPEN"})
+		default:
+			s.status = "canceled"
+			writeJSON(w, 200, s.json())
+		}
+	})
+	// A file: one uploaded with its hash, or one a run made.
+	api.HandleFunc("GET /v2/workspaces/{ws}/files/{id}", func(w http.ResponseWriter, r *http.Request) {
+		f.recordAuth(r)
+		id := r.PathValue("id")
+		f.mu.Lock()
+		file, ok := f.files[id]
+		f.mu.Unlock()
+		url, contentType := f.storageURL()+"/media/"+id, "image/png"
+		if ok {
+			url, contentType = f.storageURL()+"/files/"+id, file.contentType
+		}
+		writeJSON(w, 200, map[string]any{
+			"file_id": id, "url": url, "content_type": contentType, "size_bytes": 1, "status": "ready", "created_at": "2026-12-22T00:00:00Z",
+		})
 	})
 
 	api.HandleFunc("GET /v2/workspaces/{ws}/trends", func(w http.ResponseWriter, r *http.Request) {
