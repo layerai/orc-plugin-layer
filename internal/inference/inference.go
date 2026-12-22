@@ -74,7 +74,8 @@ type Config struct {
 	BaseURL   string
 
 	// Models sets the base model per modality (image, video, audio, three_d)
-	// when an asset does not name one with params.model.
+	// or per tool (image.upscale) when an asset does not name one with
+	// params.model.
 	Models map[string]string
 
 	// BatchSize is how many outputs each asset asks for; orc keeps them all.
@@ -126,18 +127,23 @@ type Uploader func(File) (uuid.UUID, error)
 // DefaultModel returns Layer's recommended base model for a modality.
 type DefaultModel func(modality string) (string, error)
 
-// Modality maps a recipe to Layer's modality: image.*, video.*, audio.*, 3d.*.
+// Modality maps a recipe to Layer's modality: image.*, video.*, audio.*, and
+// three_d.* or 3d.*. Worlds and shaders are only made by tools.
 func Modality(recipe string) (string, error) {
 	prefix, _, _ := strings.Cut(recipe, ".")
 
 	switch prefix {
 	case "image", "video", "audio":
 		return prefix, nil
-	case "3d":
+	case "3d", "three_d":
 		return "three_d", nil
+	case "world", "shader":
+		if _, ok := ToolFor(recipe); ok {
+			return prefix, nil
+		}
 	}
 
-	return "", fmt.Errorf("recipe %q: the Layer plugin handles image.*, video.*, audio.* and 3d.* recipes", recipe)
+	return "", fmt.Errorf("recipe %q: the Layer plugin handles image.*, video.*, audio.* and three_d.* recipes, world.create and shader.create", recipe)
 }
 
 // Build turns an ORC request into a Layer inference request. An entity's

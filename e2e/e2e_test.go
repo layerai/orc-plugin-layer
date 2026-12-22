@@ -330,6 +330,47 @@ func newFake(t *testing.T) *fakeLayer {
 			"base_model_id": req["base_model_id"], "reference_set_contributions": []any{}, "reference_sets_degraded": false, "expected_events": []any{},
 		})
 	})
+	// Tools: upscale runs on one model, and takes a source and a factor. A run
+	// is an inference, kept with the tool it was made with.
+	api.HandleFunc("GET /v2/workspaces/{ws}/inference-tools/{tool}/inference-schema", func(w http.ResponseWriter, r *http.Request) {
+		f.recordAuth(r)
+		if r.PathValue("tool") != "image.upscale" {
+			writeJSON(w, 404, map[string]any{"status": 404, "error_code": "INFERENCE_TOOL_NOT_FOUND", "detail": "No model this workspace can run makes " + r.PathValue("tool") + "."})
+			return
+		}
+		if model := r.URL.Query().Get("base_model_id"); model != "" && model != "crisp-upscaler" {
+			writeJSON(w, 400, map[string]any{"status": 400, "error_code": "INFERENCE_TOOL_MODEL_NOT_IN_POOL", "detail": "The model cannot run the tool."})
+			return
+		}
+		writeJSON(w, 200, map[string]any{
+			"type": "object", "x-base-model-id": "crisp-upscaler",
+			"x-source":   map[string]any{"modality": "image", "required": true, "takes_mask": false},
+			"properties": map[string]any{"upscale_factor": map[string]any{"type": "string", "enum": []string{"2", "4"}}},
+		})
+	})
+	api.HandleFunc("POST /v2/workspaces/{ws}/inference-tools/{tool}/inferences/estimate", func(w http.ResponseWriter, r *http.Request) {
+		f.recordAuth(r)
+		f.mu.Lock()
+		f.estimates++
+		f.mu.Unlock()
+		writeJSON(w, 200, map[string]any{"estimated_price_creative_units": 1.5, "has_sufficient_creative_units": true, "base_model_id": "crisp-upscaler"})
+	})
+	api.HandleFunc("POST /v2/workspaces/{ws}/inference-tools/{tool}/inferences", func(w http.ResponseWriter, r *http.Request) {
+		f.recordAuth(r)
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		req["idempotency_key"], req["tool"] = r.Header.Get("Idempotency-Key"), r.PathValue("tool")
+
+		f.mu.Lock()
+		f.inferences = append(f.inferences, req)
+		id := fmt.Sprintf("33333333-3333-3333-3333-%012d", len(f.inferences))
+		f.mu.Unlock()
+
+		writeJSON(w, 202, map[string]any{
+			"inference_id": id, "status": "in_progress", "poll_interval_seconds": 1, "created_at": "2026-12-16T00:00:00Z",
+			"base_model_id": req["base_model_id"], "reference_set_contributions": []any{}, "reference_sets_degraded": false, "expected_events": []any{},
+		})
+	})
 	api.HandleFunc("GET /v2/workspaces/{ws}/inferences/{id}", func(w http.ResponseWriter, r *http.Request) {
 		f.recordAuth(r)
 		id := r.PathValue("id")
@@ -826,6 +867,70 @@ func TestRunAboveTheSpendingLimitIsRefused(t *testing.T) {
 	defer f.mu.Unlock()
 	if len(f.inferences) != 0 {
 		t.Errorf("%d runs were submitted above the limit", len(f.inferences))
+	}
+}
+
+// A recipe that names a Layer tool runs the tool on the asset it is from.
+func TestBuildWithATool(t *testing.T) {
+	f := newFake(t)
+	root := project(t, f, "")
+	write(t, root, "assets.yaml", `version: orc/v1
+kind: Asset
+name: key_art
+recipe: image.key_art
+prompt: the festival gate
+---
+version: orc/v1
+kind: Asset
+name: key_art_4k
+recipe: image.upscale
+from: asset.key_art
+upscale_factor: "4"
+`)
+
+	orc(t, "init", "--yes", root)
+	if out := orc(t, "build", "--yes", root); !strings.Contains(out, "Build complete: 2 built") {
+		t.Fatalf("build output:\n%s", out)
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.inferences) != 2 || f.estimates != 2 {
+		t.Fatalf("%d estimates, inferences = %+v", f.estimates, f.inferences)
+	}
+	run := f.inferences[1]
+	if run["tool"] != "image.upscale" || run["base_model_id"] != "crisp-upscaler" || run["session_name"] != "orc" || run["source_file_id"] == nil {
+		t.Errorf("run = %v", run)
+	}
+	if in := run["input"].(map[string]any); len(in) != 1 || in["upscale_factor"] != "4" {
+		t.Errorf("input = %v", in)
+	}
+	if key, _ := run["idempotency_key"].(string); !strings.HasPrefix(key, "orc-") {
+		t.Errorf("idempotency key = %q", key)
+	}
+	if len(f.uploads) != 1 {
+		t.Errorf("uploads = %+v, want only the key art", f.uploads)
+	}
+}
+
+// A tool the workspace cannot run is an error, never a plain generation.
+func TestAToolTheWorkspaceCannotRunIsRefused(t *testing.T) {
+	f := newFake(t)
+	root := project(t, f, "")
+	write(t, root, "assets.yaml", "version: orc/v1\nkind: Asset\nname: sky\nrecipe: image.skybox\nprompt: a winter sky\n")
+
+	orc(t, "init", "--yes", root)
+	cmd := exec.Command("go", "tool", "orc", "build", "--yes", root)
+	cmd.Dir = repoRoot()
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "INFERENCE_TOOL_NOT_FOUND") {
+		t.Errorf("err = %v, output:\n%s", err, out)
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.inferences) != 0 {
+		t.Errorf("inferences = %+v", f.inferences)
 	}
 }
 

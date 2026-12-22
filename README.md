@@ -41,7 +41,8 @@ it is never sent to storage.
 
 | ORC | Layer |
 | --- | --- |
-| `recipe: image.*`, `video.*`, `audio.*`, `3d.*` | An inference of that modality |
+| `recipe` naming a Layer tool, such as `image.upscale` | A run of that tool: see [Tools](#tools) |
+| Any other `image.*`, `video.*`, `audio.*` or `three_d.*` recipe | An inference of that modality |
 | `params.model` | `base_model_id`; else the model the route names; else `config.models.<modality>`; else Layer's recommended model for the modality |
 | `prompt`, plus the prompts of the entities it uses | The prompt. An asset with no prompt, such as text to speech, uses its copy |
 | An entity's images | Its reference set, which Layer applies as each model allows: reference images, a trained style, or prompt text |
@@ -66,6 +67,78 @@ build until it is restored or the entity changes; a set deleted in Layer is made
 Input files are uploaded to Layer through orc, straight from its store; the plugin never reads
 them. Each upload's file ID goes to orc's state the same way, so a file is uploaded once, and an
 output the plugin stored is used as it is, without another upload.
+
+## Tools
+
+A recipe that names one of Layer's tools runs that tool, with the models and settings the Layer app
+gives it:
+
+```yaml
+version: orc/v1
+kind: Asset
+name: key_art_story
+recipe: image.reframe
+from: asset.key_art
+aspect_ratio: "9:16"
+```
+
+| Makes | Tools |
+| --- | --- |
+| Images | `image.create`, `generate_pbr_materials`, `texture`, `skybox`, `game_tile`, `gif`, `svg`, `nine_slice`, `sprite_sheet` |
+| Images, from an image | `image.edit`, `remove_background`, `upscale`, `reframe`, `camera_angle`, `split_layers`, `parallax_layers`, `inpaint`, `relight`, `restyle`, `vectorize`, `remove_text`, `translate_text`, `edit_text`, `erase`, `expression`, `try_on`, `pixelate`, `denoise`, `restore`, `colorize`, `segment`, `mask` |
+| Video | `video.create`; from an image, `camera_move`, `lipsync_image` |
+| Video, from a video | `video.edit`, `upscale`, `reframe`, `extend`, `remove_background`, `erase`, `interpolate`, `lipsync`, `sound_effects`, `music`, `subtitles`, `dub`, `insert`, `object_swap`, `character_swap`, `motion_transfer`, `restyle`, `from_3d`, `relight`, `segment`, `denoise`, `deblur`, `hdr` |
+| Audio | `audio.tts`, `music`, `sfx`; from audio, `inpaint`, `extend`, `restyle`, `denoise`, `voice_change`, `separate`, `isolate` |
+| 3D | `three_d.create`; from a mesh, `remesh`, `animate`, `rig`, `retexture`, `segment`, `uv_unwrap`; from a world, `from_world` |
+| Worlds and shaders | `world.create`, `shader.create` |
+
+A tool your workspace cannot run is an error. A recipe that names no tool, such as `image.key_art`,
+is a plain inference; when it looks like a misspelled tool, the plugin logs a warning. Route
+`world.create` and `shader.create` by name: Layer makes those only with tools.
+
+**Fields.** The asset's other fields are the tool's on the model it runs on, as Layer's API lists them
+at `GET /v2/workspaces/{workspace_id}/inference-tools/{tool}/inference-schema`. A field the tool does not take is
+an error that lists the ones it does, before anything is uploaded or charged. `aspect_ratio` also
+takes a ratio such as `"9:16"`, and `duration: 6s` is `duration_seconds`. `batch_size`,
+`reference_sets`, `source_transform` and `masked_edit_output` are fields of the run itself. A dub
+with `per: locale` takes its `target_language` from the locale.
+
+**Files.** An edit works on the first file of the right kind in `from`. The rest go where the model
+takes them: fields it requires first, then what a run starts from, then references. A file with no
+place is an error. To decide yourself, name the input, which must also be in `from` or `uses`:
+
+```yaml
+version: orc/v1
+kind: Asset
+name: snowy_gate
+recipe: image.inpaint
+prompt: fresh snow on the roof
+from: [asset.key_art, material.roof_mask, asset.snow_study]
+source: asset.key_art
+mask: material.roof_mask
+guidance_file_reference_image: asset.snow_study    # or a list
+```
+
+An entity still reaches the run as its reference set, except where the model requires an image, such
+as the person in `video.character_swap`: there its images are the files.
+
+**Prompt.** As for any asset, except that `audio.tts` speaks only the asset's `prompt` or, without
+one, its copy.
+
+**Model.** `model` on the asset; else the route's model; else `config.models` for the tool
+(`image.upscale: ...`); else `config.models` for its modality, if the tool runs on that model; else
+the tool's default in Layer.
+
+A model the tool cannot run on is an error when the asset, the route or `config.models` for the tool
+names it. A route as wide as `"image.*"` with a model covers tools such as `image.upscale` too, so
+give those a route of their own:
+
+```yaml
+routes:
+  generate:
+    "image.*": { plugin: layer, model: flux-1.1-pro }
+    "image.upscale": layer
+```
 
 ## What it does with a test
 
