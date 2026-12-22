@@ -90,7 +90,7 @@ func (judge) Submit(req sdk.JudgeRequest) (*sdk.JudgeSubmission, error) {
 		return nil, protocolError(err)
 	}
 
-	made := &ledger{}
+	made := newLedger(ctx, c, cfg)
 	upload := uploader(ctx, c, cfg, made)
 	ids := make([]uuid.UUID, 0, len(files))
 	for _, f := range files {

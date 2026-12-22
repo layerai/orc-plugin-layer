@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	github.com/google/uuid v1.6.0
 	github.com/layerai/layer-go v0.6.0
-	github.com/layerai/orc/sdk v0.8.0
+	github.com/layerai/orc/sdk v0.9.1-0.20261222114203-f866f25cab06
 	github.com/oapi-codegen/nullable v1.2.0
 	github.com/oapi-codegen/runtime v1.10.0
 )

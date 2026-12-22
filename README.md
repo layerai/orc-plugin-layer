@@ -68,6 +68,12 @@ Input files are uploaded to Layer through orc, straight from its store; the plug
 them. Each upload's file ID goes to orc's state the same way, so a file is uploaded once, and an
 output the plugin stored is used as it is, without another upload.
 
+Each asset's run goes to orc's state too, under the asset. With an orc that shows links to the
+services, its report opens each run's session, each reference set and each file in the Layer app.
+The links need the workspace's name in the app, which the plugin reads from Layer once per call
+that makes something; with a `config.base_url` that is not a Layer stack's API over https, things
+are reported without links.
+
 ## Tools
 
 A recipe that names one of Layer's tools runs that tool, with the models and settings the Layer app
