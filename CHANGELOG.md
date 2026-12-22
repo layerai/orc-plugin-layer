@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.4.0](https://github.com/layerai/orc-plugin-layer/compare/v0.3.0...v0.4.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* a recipe that matches a tool's name, such as audio.tts, audio.music or video.edit, runs the tool. Its fields are the tool's, so some names differ: inference_steps, not num_inference_steps.
+
+### Features
+
+* approve assets in Layer slots, for orc reviews ([#32](https://github.com/layerai/orc-plugin-layer/issues/32)) ([5833bd3](https://github.com/layerai/orc-plugin-layer/commit/5833bd38cce3c308bed420577c884a8c474de075))
+* metrics from Layer's daily results, and the coded ad name as an alias ([#23](https://github.com/layerai/orc-plugin-layer/issues/23)) ([e165faa](https://github.com/layerai/orc-plugin-layer/commit/e165faab03ede9ebc0b1bae21d4ca03515f3c1b6))
+* publish google_ads.* deliverables as paused Demand Gen ads ([#24](https://github.com/layerai/orc-plugin-layer/issues/24)) ([f21d25e](https://github.com/layerai/orc-plugin-layer/commit/f21d25e166b4ff8261c4828648331a3d2e33febb))
+* report Layer app links with resources, and each asset's run ([#30](https://github.com/layerai/orc-plugin-layer/issues/30)) ([b01aae3](https://github.com/layerai/orc-plugin-layer/commit/b01aae347ba6a9eb97fe7011806e2982d287430a))
+* report the Meta ad's name, code included, to orc ([#22](https://github.com/layerai/orc-plugin-layer/issues/22)) ([7cbd142](https://github.com/layerai/orc-plugin-layer/commit/7cbd142550c19387b3fe19a6e1681fc7376418b3))
+* run Layer's tools from recipes that name them ([#28](https://github.com/layerai/orc-plugin-layer/issues/28)) ([1bdd51e](https://github.com/layerai/orc-plugin-layer/commit/1bdd51e9a0e2f403ed82ab159726585b8a97efdf))
+
+
+### Bug Fixes
+
+* **deps:** build on layer-go v0.6.0 ([#27](https://github.com/layerai/orc-plugin-layer/issues/27)) ([0adc68f](https://github.com/layerai/orc-plugin-layer/commit/0adc68f7c80639547bee3e6d2a4a3a6560a0d901))
+* run plain generations on the model the route names ([#31](https://github.com/layerai/orc-plugin-layer/issues/31)) ([c1a7704](https://github.com/layerai/orc-plugin-layer/commit/c1a7704b6e9d95b2c48a5b7e1f047d4b1643cad0))
+
 ## [0.3.0](https://github.com/layerai/orc-plugin-layer/compare/v0.2.0...v0.3.0) (2026-12-18)
 
 

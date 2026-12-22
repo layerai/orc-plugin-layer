@@ -36,7 +36,7 @@ import (
 )
 
 // Version is this plugin's version.
-const Version = "0.3.0" // x-release-please-version
+const Version = "0.4.0" // x-release-please-version
 
 // hosts are the hosts the plugin calls: Layer's API and media hosts, and
 // Google Cloud Storage for uploads. testHosts adds a local server for tests.
