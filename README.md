@@ -377,6 +377,47 @@ Each day is the ad account's day, as Meta reports it. Reading results needs Meta
 granted to Layer's Meta connection; without it, Layer refuses the whole read and the import says
 why.
 
+## Approving an asset in Layer
+
+An asset with `review: approve` waits for a person to approve it in Layer before orc builds what is
+made from it. Layer runs the review in a slot of `config.project`, which reviews need:
+
+```yaml
+# assets.yaml
+version: orc/v1
+kind: Asset
+name: key_art
+recipe: image.key_art
+prompt: the yeti at the festival gate
+review: approve
+review_timeout: 3d   # optional: fail the asset if nobody approves it in time
+```
+
+1. The plugin runs the asset as usual. Once the run is done, it opens a slot in the project
+   offering the run's files, in the session the run went to. Layer notifies the project's members.
+2. orc prints the session's link, builds everything not made from the asset, and exits with code
+   3 (or keeps polling at a terminal; see `orc build --input`).
+3. A person opens the link and approves one of the files, or makes another in the session and
+   approves that. The file takes the workspace's approved status.
+4. The next `orc build` collects the approved file as the asset's output, records who approved it,
+   and builds what is made from it. Approving a file other than the one offered rebuilds what is
+   made from the asset; approving the same one builds nothing again.
+
+An asset already built that gains `review: approve` generates nothing: its files are offered in a
+new session named after the asset. A slot canceled in Layer fails the asset. When orc stops
+waiting, because the timeout passed or the asset dropped its review, the plugin cancels the slot,
+or the run when the slot is not open yet.
+
+| orc | Layer |
+| --- | --- |
+| A review starts | `POST /v2/workspaces/{workspace}/projects/{project}/slots`, with the asset as the label and the job as the ref, so a retry finds the same slot |
+| orc polls | `GET .../slots?ref=` or `GET .../slots/{slot}`: `open` waits, `filled` is approved, `canceled` fails |
+| The approved file | `GET /v2/workspaces/{workspace}/files/{file}` |
+| orc stops waiting | `POST .../slots/{slot}/cancel` |
+| Files already built | uploaded (or reused by the ID orc kept), then `POST /v2/workspaces/{workspace}/sessions` |
+
+`reviewed_by` in orc's state is the Layer principal ID of the person who approved.
+
 ## Config
 
 | Key | Meaning |
@@ -387,7 +428,7 @@ why.
 | `session` | Session name in the Layer app, `orc` by default |
 | `max_creative_units` | The most one run may cost, by Layer's estimate; 25 by default |
 | `rules` | Scoring rule per test, `{ test.brand: <rule ID or name> }`, for tests whose rule is not named like the test |
-| `project` | A Layer project ID: the project that keeps the outputs with `storage: layer` (required then), and whose scoring rules judge tests as well as the workspace's |
+| `project` | A Layer project ID: the project that keeps the outputs with `storage: layer` (required then), whose scoring rules judge tests as well as the workspace's, and where people approve assets with `review: approve` (required then) |
 | `min_score` | The score from 0 to 100 a case must reach when its rule sets no threshold |
 | `publish` | Where `orc publish` sends deliverables, by target pattern (`meta.reels`, `meta.*`, `*`): `{ account, options, link, logos }`, following Layer's channel schema. See [Publishing to Meta ads](#publishing-to-meta-ads) and [Publishing to Google Ads](#publishing-to-google-ads) |
 | `base_url` | Another Layer stack's API |
