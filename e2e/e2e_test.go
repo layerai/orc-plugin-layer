@@ -812,6 +812,30 @@ func TestBuildWithLayer(t *testing.T) {
 	}
 }
 
+func TestTheRoutesModelReachesLayer(t *testing.T) {
+	f := newFake(t)
+	root := project(t, f, `, models: { image: from-config }`)
+	write(t, root, "project.yaml", strings.Replace(readFile(t, root, "project.yaml"),
+		`"image.*": layer`, `"image.*": layer
+    "image.key_art": { plugin: layer, model: from-route }`, 1))
+
+	orc(t, "init", "--yes", root)
+	orc(t, "build", "--yes", root)
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if len(f.inferences) != 2 {
+		t.Fatalf("inferences = %+v", f.inferences)
+	}
+	if got := f.inferences[0]["base_model_id"]; got != "from-route" {
+		t.Errorf("key art ran on %v, want the model its route names", got)
+	}
+	if got := f.inferences[1]["base_model_id"]; got != "from-config" {
+		t.Errorf("the variant ran on %v, want the config's model: its route names none", got)
+	}
+}
+
 func readFile(t *testing.T, root, rel string) string {
 	t.Helper()
 

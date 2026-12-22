@@ -176,6 +176,9 @@ func Build(req Request, cfg Config, upload Uploader, sets ReferenceSets, default
 	}
 
 	if model == "" {
+		model = req.Model
+	}
+	if model == "" {
 		model = cfg.Models[modality]
 	}
 	if model == "" {

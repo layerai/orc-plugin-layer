@@ -43,7 +43,7 @@ it is never sent to storage.
 | --- | --- |
 | `recipe` naming a Layer tool, such as `image.upscale` | A run of that tool: see [Tools](#tools) |
 | Any other `image.*`, `video.*`, `audio.*` or `three_d.*` recipe | An inference of that modality |
-| `params.model` | `base_model_id`; else `config.models.<modality>`; else Layer's recommended model for the modality |
+| `params.model` | `base_model_id`; else the model the route names; else `config.models.<modality>`; else Layer's recommended model for the modality |
 | `prompt`, plus the prompts of the entities it uses | The prompt. An asset with no prompt, such as text to speech, uses its copy |
 | An entity's images | Its reference set, which Layer applies as each model allows: reference images, a trained style, or prompt text |
 | An upstream asset's output | The starting point: `init_image`, `first_frame`, `init_video` or `init_audio`, by modality and media type |
@@ -128,6 +128,17 @@ one, its copy.
 **Model.** `model` on the asset; else the route's model; else `config.models` for the tool
 (`image.upscale: ...`); else `config.models` for its modality, if the tool runs on that model; else
 the tool's default in Layer.
+
+A model the tool cannot run on is an error when the asset, the route or `config.models` for the tool
+names it. A route as wide as `"image.*"` with a model covers tools such as `image.upscale` too, so
+give those a route of their own:
+
+```yaml
+routes:
+  generate:
+    "image.*": { plugin: layer, model: flux-1.1-pro }
+    "image.upscale": layer
+```
 
 ## What it does with a test
 
