@@ -63,6 +63,7 @@ func submitTool(ctx context.Context, c *layer.Client, cfg inference.Config, node
 
 	started := resp.JSON202
 	sdk.Log("info", fmt.Sprintf("%s: started %s, inference %s on %s, estimated at %.2f CU", node, run.Tool, started.InferenceId, started.BaseModelId, price))
+	made.addRun(node, started.InferenceId, started.SessionId)
 
 	return &sdk.Submission{Job: started.InferenceId.String(), Resources: made.resources}, nil
 }

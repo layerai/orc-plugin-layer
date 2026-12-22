@@ -206,7 +206,7 @@ func (generator) Submit(req sdk.Request) (*sdk.Submission, error) {
 	}
 
 	sdk.Log("info", fmt.Sprintf("%s: started inference %s on %s, estimated at %.2f CU", req.Node, run.InferenceId, run.BaseModelId, price))
-	made.addRun(req.Node, run)
+	made.addRun(req.Node, run.InferenceId, run.SessionId)
 
 	return &sdk.Submission{Job: run.InferenceId.String(), Resources: made.resources}, nil
 }
@@ -309,14 +309,15 @@ func (l *ledger) addReferenceSet(node, key string, id uuid.UUID) {
 	l.add(node, key, id, l.app().ReferenceSet(id))
 }
 
-// addRun reports the generation run of an asset, linked to the session it
-// runs in. orc never passes it back: it is there to open in Layer.
-func (l *ledger) addRun(node string, run *api.ExecuteInferenceV2Output) {
+// addRun reports the run that makes an asset, a plain generation or a tool's,
+// linked to the session it runs in. It is there to open in Layer: orc passes
+// it back with an asset that is an input, and the plugin does not read it.
+func (l *ledger) addRun(node string, id uuid.UUID, session nullable.Nullable[uuid.UUID]) {
 	var link string
-	if session, err := run.SessionId.Get(); err == nil {
-		link = l.app().Session(session)
+	if s, err := session.Get(); err == nil {
+		link = l.app().Session(s)
 	}
-	l.add(node, "", run.InferenceId, link)
+	l.add(node, "", id, link)
 }
 
 // appLinks returns the workspace in the Layer web app, looked up the first

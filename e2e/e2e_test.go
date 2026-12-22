@@ -370,6 +370,7 @@ func newFake(t *testing.T) *fakeLayer {
 		writeJSON(w, 202, map[string]any{
 			"inference_id": id, "status": "in_progress", "poll_interval_seconds": 1, "created_at": "2026-12-16T00:00:00Z",
 			"base_model_id": req["base_model_id"], "reference_set_contributions": []any{}, "reference_sets_degraded": false, "expected_events": []any{},
+			"session_id": "55555555-5555-5555-5555-555555555555",
 		})
 	})
 	api.HandleFunc("GET /v2/workspaces/{ws}/inferences/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -919,6 +920,19 @@ upscale_factor: "4"
 	}
 	if len(f.uploads) != 1 {
 		t.Errorf("uploads = %+v, want only the key art", f.uploads)
+	}
+
+	// A tool's run is kept under its asset, like a plain generation's.
+	var st struct {
+		Resources map[string]map[string]struct {
+			ID string `json:"id"`
+		} `json:"resources"`
+	}
+	if err := json.Unmarshal([]byte(readFile(t, root, ".orc/state.json")), &st); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.Resources["asset.key_art_4k"]["layer"].ID; got != "33333333-3333-3333-3333-000000000002" {
+		t.Errorf("the state's run for the upscale = %q, want the tool's run", got)
 	}
 }
 
