@@ -45,7 +45,7 @@ func init() {
 			Name:      "layer",
 			Version:   Version,
 			Types:     []string{"generator", "judge", "storage", "feed", "publisher", "metrics"},
-			Generator: &sdk.GeneratorInfo{Recipes: []string{"image.*", "video.*", "audio.*", "3d.*"}},
+			Generator: &sdk.GeneratorInfo{Recipes: []string{"image.*", "video.*", "audio.*", "three_d.*", "3d.*", "world.create", "shader.create"}},
 			Feed:      &sdk.FeedInfo{Schemes: []string{trends.Scheme}},
 			Publisher: &sdk.PublisherInfo{Targets: publishing.Targets},
 			Metrics:   &sdk.MetricsInfo{SettleDays: metrics.SettleDays},
@@ -75,7 +75,7 @@ var configSchema = map[string]any{
 	"properties": map[string]any{
 		"workspace":  map[string]any{"type": "string", "description": "The Layer workspace ID that runs and pays for generations"},
 		"base_url":   map[string]any{"type": "string", "description": "Another Layer stack's API, instead of " + layer.DefaultBaseURL},
-		"models":     map[string]any{"type": "object", "description": "Base model per modality (image, video, audio, three_d), when an asset does not set params.model"},
+		"models":     map[string]any{"type": "object", "description": "Base model per modality (image, video, audio, three_d) or per tool (image.upscale), when an asset does not set params.model"},
 		"batch_size": map[string]any{"type": "integer", "description": "Outputs per asset, 1 by default"},
 		"session":    map[string]any{"type": "string", "description": "Session the runs appear under in the Layer app, orc by default"},
 		"rules":      map[string]any{"type": "object", "description": "Scoring rule ID or name per test (test.brand), for tests whose rule is not named like the test"},
@@ -176,6 +176,18 @@ func (generator) Submit(req sdk.Request) (*sdk.Submission, error) {
 
 	made := &ledger{}
 	upload := uploader(ctx, c, cfg, made)
+
+	if tool, ok := inference.ToolFor(in.Recipe); ok {
+		run, err := inference.BuildTool(in, cfg, tool, upload, referenceSets(ctx, c, cfg, upload, made), toolSchema(ctx, c, cfg))
+		if err != nil {
+			return nil, protocolError(err)
+		}
+		return submitTool(ctx, c, cfg, req.Node, run, made)
+	}
+	if tool := inference.NearTool(in.Recipe); tool != "" {
+		sdk.Log("warn", fmt.Sprintf("%s: recipe %s is not a Layer tool, so this is a plain generation; did you mean %s?", req.Node, in.Recipe, tool))
+	}
+
 	body, err := inference.Build(in, cfg, upload, referenceSets(ctx, c, cfg, upload, made), defaultModel(ctx, c, cfg))
 	if err != nil {
 		return nil, protocolError(err)
@@ -446,7 +458,7 @@ func defaultModel(ctx context.Context, c *layer.Client, cfg inference.Config) in
 
 // idempotencyKey names one inference request, so a retried submit returns
 // the first run instead of paying for another.
-func idempotencyKey(node string, body api.ExecuteInferenceV2Request) string {
+func idempotencyKey(node string, body any) string {
 	data, _ := json.Marshal(body)
 	sum := sha256.Sum256(append([]byte(node+"\n"), data...))
 

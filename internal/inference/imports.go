@@ -31,7 +31,7 @@ func CheckImported(node, recipe, file, mediaType string) error {
 	media := kind == "image" || kind == "video" || kind == "audio"
 
 	fits := kind == modality
-	if modality == "three_d" {
+	if modality == "three_d" || modality == "world" || modality == "shader" {
 		fits = !media
 	}
 	if fits {

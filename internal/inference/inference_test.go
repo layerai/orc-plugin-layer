@@ -156,7 +156,7 @@ func TestBuildRejects(t *testing.T) {
 		req  Request
 		want string
 	}{
-		"unknown recipe":   {Request{Recipe: "text.poem"}, "image.*, video.*, audio.* and 3d.*"},
+		"unknown recipe":   {Request{Recipe: "text.poem"}, "image.*, video.*, audio.* and three_d.*"},
 		"unknown param":    {Request{Recipe: "image.x", Params: map[string]any{"model": "m", "shade": "red"}}, `unknown field "shade"`},
 		"bad duration":     {Request{Recipe: "video.x", Params: map[string]any{"model": "m", "duration": "long"}}, "must be seconds"},
 		"undescribed file": {Request{Recipe: "image.x", Params: map[string]any{"model": "m"}, Inputs: []Input{{Node: "asset.a", Kind: "asset", Refs: []string{"sha256:x"}}}}, ""},
