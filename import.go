@@ -15,6 +15,7 @@ import (
 	"github.com/layerai/orc/sdk"
 
 	"github.com/layerai/orc-plugin-layer/internal/inference"
+	"github.com/layerai/orc-plugin-layer/internal/links"
 	"github.com/layerai/orc-plugin-layer/internal/storage"
 )
 
@@ -62,7 +63,7 @@ func (generator) Import(req sdk.ImportRequest) (*sdk.Submission, error) {
 		return nil, sdk.Errorf(sdk.CodeNotFound, "Layer workspace %s has no inference or file %s", cfg.Workspace, id)
 	}
 
-	return importFiles(req, files, fmt.Sprintf("file %s", id))
+	return importFiles(req, files, fmt.Sprintf("file %s", id), appLinks(ctx, c, cfg))
 }
 
 // importInference adopts an inference's outputs, or returns it as the job
@@ -106,11 +107,11 @@ func importInference(ctx context.Context, c *layer.Client, cfg inference.Config,
 		ordered = append(ordered, f)
 	}
 
-	return importFiles(req, ordered, fmt.Sprintf("inference %s", run.InferenceId))
+	return importFiles(req, ordered, fmt.Sprintf("inference %s", run.InferenceId), appLinks(ctx, c, cfg))
 }
 
 // importFiles makes ready Layer files the asset's outputs.
-func importFiles(req sdk.ImportRequest, files []api.FileOutput, what string) (*sdk.Submission, error) {
+func importFiles(req sdk.ImportRequest, files []api.FileOutput, what string, app func() links.App) (*sdk.Submission, error) {
 	sub := &sdk.Submission{}
 	for _, f := range files {
 		switch f.Status {
@@ -127,7 +128,7 @@ func importFiles(req sdk.ImportRequest, files []api.FileOutput, what string) (*s
 
 		sub.Outputs = append(sub.Outputs, sdk.Output{URL: f.Url, MediaType: f.ContentType})
 		if sum, err := f.Sha256.Get(); err == nil && sum != "" {
-			sub.Resources = append(sub.Resources, sdk.Resource{Of: storage.Ref(sum), ID: f.FileId.String()})
+			sub.Resources = append(sub.Resources, sdk.Resource{Of: storage.Ref(sum), ID: f.FileId.String(), URL: app().File(f.FileId)})
 		}
 	}
 

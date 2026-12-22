@@ -60,7 +60,7 @@ func (publisher) Publish(req sdk.PublishRequest) (*sdk.PublishSubmission, error)
 
 	// The files go to Layer first, unless Layer holds them already, as the
 	// project's storage or from an earlier publish.
-	made := &ledger{}
+	made := newLedger(ctx, c, cfg)
 	upload := uploader(ctx, c, cfg, made)
 	fileIDs := make([]uuid.UUID, 0, len(r.Files))
 	for _, f := range r.Files {

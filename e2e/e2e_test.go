@@ -328,6 +328,7 @@ func newFake(t *testing.T) *fakeLayer {
 		writeJSON(w, 202, map[string]any{
 			"inference_id": id, "status": "in_progress", "poll_interval_seconds": 1, "created_at": "2026-12-16T00:00:00Z",
 			"base_model_id": req["base_model_id"], "reference_set_contributions": []any{}, "reference_sets_degraded": false, "expected_events": []any{},
+			"session_id": "55555555-5555-5555-5555-555555555555",
 		})
 	})
 	api.HandleFunc("GET /v2/workspaces/{ws}/inferences/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -747,6 +748,7 @@ func TestBuildWithLayer(t *testing.T) {
 		Resources map[string]map[string]struct {
 			Key string `json:"key"`
 			ID  string `json:"id"`
+			URL string `json:"url"`
 		} `json:"resources"`
 	}
 	if err := json.Unmarshal([]byte(readFile(t, root, ".orc/state.json")), &st); err != nil {
@@ -754,6 +756,13 @@ func TestBuildWithLayer(t *testing.T) {
 	}
 	if got := st.Resources["entity.yeti"]["layer"]; got.ID != setID || got.Key == "" {
 		t.Errorf("the state's resource for the yeti = %+v, want set %v with a key", got, setID)
+	}
+	// Each asset keeps the run that made it, to open in Layer. The fake is not
+	// a Layer stack over https, so there is no link to the app.
+	for node, run := range map[string]string{"asset.key_art": "33333333-3333-3333-3333-000000000001", "asset.variant": "33333333-3333-3333-3333-000000000002"} {
+		if got := st.Resources[node]["layer"]; got.ID != run || got.Key != "" || got.URL != "" {
+			t.Errorf("the state's resource for %s = %+v, want run %s", node, got, run)
+		}
 	}
 
 	// A new prompt rebuilds both in a new process. orc passes back the set's

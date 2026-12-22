@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync"
 
 	"github.com/google/uuid"
 	"github.com/oapi-codegen/nullable"
@@ -26,6 +27,7 @@ import (
 	"github.com/layerai/orc/sdk"
 
 	"github.com/layerai/orc-plugin-layer/internal/inference"
+	"github.com/layerai/orc-plugin-layer/internal/links"
 	"github.com/layerai/orc-plugin-layer/internal/metrics"
 	"github.com/layerai/orc-plugin-layer/internal/publishing"
 	"github.com/layerai/orc-plugin-layer/internal/storage"
@@ -174,7 +176,7 @@ func (generator) Submit(req sdk.Request) (*sdk.Submission, error) {
 		return nil, sdk.Errorf(sdk.CodeInternal, "reading the request: %v", err)
 	}
 
-	made := &ledger{}
+	made := newLedger(ctx, c, cfg)
 	upload := uploader(ctx, c, cfg, made)
 	body, err := inference.Build(in, cfg, upload, referenceSets(ctx, c, cfg, upload, made), defaultModel(ctx, c, cfg))
 	if err != nil {
@@ -192,6 +194,7 @@ func (generator) Submit(req sdk.Request) (*sdk.Submission, error) {
 	}
 
 	sdk.Log("info", fmt.Sprintf("%s: started inference %s on %s, estimated at %.2f CU", req.Node, run.InferenceId, run.BaseModelId, price))
+	made.addRun(req.Node, run)
 
 	return &sdk.Submission{Job: run.InferenceId.String(), Resources: made.resources}, nil
 }
@@ -269,13 +272,70 @@ func (generator) Cancel(job string) error {
 
 // ledger collects what a call makes in Layer, to report to orc as
 // resources: orc keeps them in the state and passes them back, so the plugin
-// never has to find them in Layer again.
+// never has to find them in Layer again. Each one carries the URL where a
+// person opens it in the Layer app, when the plugin can make one.
 type ledger struct {
 	resources []sdk.Resource
+	app       func() links.App
 }
 
-func (l *ledger) add(of, key string, id uuid.UUID) {
-	l.resources = append(l.resources, sdk.Resource{Of: of, Key: key, ID: id.String()})
+func newLedger(ctx context.Context, c *layer.Client, cfg inference.Config) *ledger {
+	return &ledger{app: appLinks(ctx, c, cfg)}
+}
+
+func (l *ledger) add(of, key string, id uuid.UUID, link string) {
+	l.resources = append(l.resources, sdk.Resource{Of: of, Key: key, ID: id.String(), URL: link})
+}
+
+// addFile reports a Layer file made for the store reference ref.
+func (l *ledger) addFile(ref string, id uuid.UUID) {
+	l.add(ref, "", id, l.app().File(id))
+}
+
+// addReferenceSet reports the reference set made for an entity.
+func (l *ledger) addReferenceSet(node, key string, id uuid.UUID) {
+	l.add(node, key, id, l.app().ReferenceSet(id))
+}
+
+// addRun reports the generation run of an asset, linked to the session it
+// runs in. orc never passes it back: it is there to open in Layer.
+func (l *ledger) addRun(node string, run *api.ExecuteInferenceV2Output) {
+	var link string
+	if session, err := run.SessionId.Get(); err == nil {
+		link = l.app().Session(session)
+	}
+	l.add(node, "", run.InferenceId, link)
+}
+
+// appLinks returns the workspace in the Layer web app, looked up the first
+// time a link is made. Links are a convenience: when the API is not a Layer
+// stack's, or the workspace cannot be read, resources go without them.
+func appLinks(ctx context.Context, c *layer.Client, cfg inference.Config) func() links.App {
+	var (
+		app  links.App
+		once sync.Once
+	)
+
+	return func() links.App {
+		once.Do(func() {
+			root, ok := links.WebRoot(cfg.BaseURL)
+			if !ok {
+				return
+			}
+
+			resp, err := c.API.GetWorkspaceV2WithResponse(ctx, cfg.Workspace)
+			if err == nil {
+				err = layer.CheckResponse(resp.HTTPResponse, resp.Body)
+			}
+			if err != nil || resp.JSON200 == nil {
+				sdk.Log("warn", fmt.Sprintf("reading workspace %s for links to the Layer app: %v", cfg.Workspace, err))
+				return
+			}
+			app = links.New(root, resp.JSON200.Slug)
+		})
+
+		return app
+	}
 }
 
 // uploader gives Layer a stored file and returns its file ID. A file orc
@@ -317,7 +377,7 @@ func uploader(ctx context.Context, c *layer.Client, cfg inference.Config, made *
 			return uuid.Nil, fmt.Errorf("storage returned %d for the upload of %s", resp.Status, f.Ref)
 		}
 
-		made.add(f.Ref, "", upload.FileID)
+		made.addFile(f.Ref, upload.FileID)
 
 		return upload.FileID, nil
 	}
@@ -363,7 +423,7 @@ func referenceSets(ctx context.Context, c *layer.Client, cfg inference.Config, u
 			return uuid.Nil, err
 		}
 		sdk.Log("info", fmt.Sprintf("%s: created reference set %q (%s)", e.Node, e.SetName(), id))
-		made.add(e.Node, e.Key, id)
+		made.addReferenceSet(e.Node, e.Key, id)
 
 		return id, nil
 	}
