@@ -159,7 +159,7 @@ func client(cfg inference.Config) (*layer.Client, error) {
 
 type generator struct{}
 
-func (generator) Submit(req sdk.Request) (*sdk.Submission, error) {
+func (generator) Submit(req sdk.Request) (sub *sdk.Submission, err error) {
 	ctx := context.Background()
 
 	cfg, err := config()
@@ -182,11 +182,12 @@ func (generator) Submit(req sdk.Request) (*sdk.Submission, error) {
 	}
 
 	made := newLedger(ctx, c, cfg)
+	defer func() { err = made.failed(err) }()
 	if req.Review != nil && len(req.Review.Outputs) > 0 {
 		return submitReviewOfFiles(ctx, c, cfg, req, made)
 	}
 
-	sub, err := submitRun(ctx, c, cfg, req, in, made)
+	sub, err = submitRun(ctx, c, cfg, req, in, made)
 	if err != nil || req.Review == nil {
 		return sub, err
 	}
@@ -344,6 +345,24 @@ type ledger struct {
 
 func newLedger(ctx context.Context, c *layer.Client, cfg inference.Config) *ledger {
 	return &ledger{app: appLinks(ctx, c, cfg)}
+}
+
+// failed adds what a call made to the error it ends with, so orc keeps it: a
+// reference set made before a run was refused is used by the next build, not
+// made again.
+func (l *ledger) failed(err error) error {
+	if err == nil || len(l.resources) == 0 {
+		return err
+	}
+
+	var e *sdk.Error
+	if !errors.As(protocolError(err), &e) {
+		return err
+	}
+	withMade := *e
+	withMade.Resources = l.resources
+
+	return &withMade
 }
 
 func (l *ledger) add(of, key string, id uuid.UUID, link string) {
