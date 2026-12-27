@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.1](https://github.com/layerai/orc-plugin-layer/compare/v0.4.0...v0.4.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* keep reference sets and uploads made before a run is refused ([#33](https://github.com/layerai/orc-plugin-layer/issues/33)) ([6b83ca4](https://github.com/layerai/orc-plugin-layer/commit/6b83ca4eb0d4f22aa6aa584fe3015358b299168d))
+
 ## [0.4.0](https://github.com/layerai/orc-plugin-layer/compare/v0.3.0...v0.4.0) (2026-12-22)
 
 
