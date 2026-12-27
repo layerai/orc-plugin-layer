@@ -38,10 +38,12 @@ type fakeLayer struct {
 
 	inferences []map[string]any
 	estimates  int
-	sets       []map[string]any
-	apiAuth    []string
-	uploads    []upload
-	polls      map[string]int
+	// rateLimited is how many runs to refuse with a 429 before taking one.
+	rateLimited int
+	sets        []map[string]any
+	apiAuth     []string
+	uploads     []upload
+	polls       map[string]int
 
 	scoreRequests []map[string]any
 	runFiles      map[string][]any
@@ -374,6 +376,12 @@ func newFake(t *testing.T) *fakeLayer {
 		req["idempotency_key"] = r.Header.Get("Idempotency-Key")
 
 		f.mu.Lock()
+		if f.rateLimited > 0 {
+			f.rateLimited--
+			f.mu.Unlock()
+			writeJSON(w, 429, map[string]any{"status": 429, "error_code": "RATE_LIMITED", "detail": "slow down"})
+			return
+		}
 		f.inferences = append(f.inferences, req)
 		id := fmt.Sprintf("33333333-3333-3333-3333-%012d", len(f.inferences))
 		f.mu.Unlock()
@@ -1018,9 +1026,49 @@ func TestRunAboveTheSpendingLimitIsRefused(t *testing.T) {
 	}
 
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	if len(f.inferences) != 0 {
 		t.Errorf("%d runs were submitted above the limit", len(f.inferences))
+	}
+	f.mu.Unlock()
+
+	// The set made before the refusal is used once the limit is raised: the
+	// yeti is not uploaded or made again.
+	write(t, root, "project.yaml", strings.Replace(readFile(t, root, "project.yaml"), "max_creative_units: 1", "max_creative_units: 2", 1))
+	orc(t, "build", "--yes", root)
+	checkOneYeti(t, f)
+}
+
+// A run Layer refuses for now is retried with the set already made for it.
+func TestARetriedRunUsesTheSameReferenceSet(t *testing.T) {
+	f := newFake(t)
+	f.rateLimited = 1
+	root := project(t, f, "")
+
+	orc(t, "init", "--yes", root)
+	orc(t, "build", "--yes", root)
+
+	if f.rateLimited != 0 {
+		t.Fatal("no run was rate limited")
+	}
+	checkOneYeti(t, f)
+}
+
+// checkOneYeti fails unless both assets ran with one set for the yeti, whose
+// image was uploaded once.
+func checkOneYeti(t *testing.T, f *fakeLayer) {
+	t.Helper()
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	uploads := 0
+	for _, u := range f.uploads {
+		if u.body == "front view of the yeti" {
+			uploads++
+		}
+	}
+	if len(f.sets) != 1 || uploads != 1 || len(f.inferences) != 2 {
+		t.Errorf("%d sets, %d uploads of the yeti and %d runs; want 1, 1 and 2", len(f.sets), uploads, len(f.inferences))
 	}
 }
 

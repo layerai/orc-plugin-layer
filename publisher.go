@@ -29,7 +29,7 @@ type publisher struct{}
 // publishPollMS is how long orc waits between polls of a channel export.
 const publishPollMS = 5000
 
-func (publisher) Publish(req sdk.PublishRequest) (*sdk.PublishSubmission, error) {
+func (publisher) Publish(req sdk.PublishRequest) (sub *sdk.PublishSubmission, err error) {
 	ctx := context.Background()
 
 	var r publishing.Request
@@ -61,6 +61,7 @@ func (publisher) Publish(req sdk.PublishRequest) (*sdk.PublishSubmission, error)
 	// The files go to Layer first, unless Layer holds them already, as the
 	// project's storage or from an earlier publish.
 	made := newLedger(ctx, c, cfg)
+	defer func() { err = made.failed(err) }()
 	upload := uploader(ctx, c, cfg, made)
 	fileIDs := make([]uuid.UUID, 0, len(r.Files))
 	for _, f := range r.Files {

@@ -51,7 +51,7 @@ func readJudgeConfig() (judgeConfig, error) {
 	return jc, nil
 }
 
-func (judge) Submit(req sdk.JudgeRequest) (*sdk.JudgeSubmission, error) {
+func (judge) Submit(req sdk.JudgeRequest) (sub *sdk.JudgeSubmission, err error) {
 	ctx := context.Background()
 
 	cfg, err := config()
@@ -91,6 +91,7 @@ func (judge) Submit(req sdk.JudgeRequest) (*sdk.JudgeSubmission, error) {
 	}
 
 	made := newLedger(ctx, c, cfg)
+	defer func() { err = made.failed(err) }()
 	upload := uploader(ctx, c, cfg, made)
 	ids := make([]uuid.UUID, 0, len(files))
 	for _, f := range files {
